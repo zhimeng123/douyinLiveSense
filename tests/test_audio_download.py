@@ -124,3 +124,32 @@ def test_zip_download_requires_login(settings, auth):
     finally:
         client.close()
         store.close()
+
+
+def add_synthetic_segments(store, session_id, count):
+    for _ in range(count):
+        segment = store.reserve_segment(session_id, "epoch-synthetic", utc_now(), 16_000)
+        path = store.segment_path(segment)
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(b"RIFF" + b"\x00" * 32)
+        store.complete_segment(segment["id"], 16_000)
+
+
+def test_session_zip_includes_more_than_one_thousand_segments(settings, auth):
+    store, client = make_client(settings, auth)
+    session = store.create_session("123", "live", "主播", "标题")
+    add_synthetic_segments(store, session["id"], 1001)
+    try:
+        with client:
+            login(client)
+            response = client.get(f"/api/sessions/{session['id']}/audio.zip")
+            assert response.status_code == 200
+            import io
+
+            with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+                names = archive.namelist()
+                assert len(names) == 1001
+                assert len(set(names)) == 1001
+    finally:
+        client.close()
+        store.close()

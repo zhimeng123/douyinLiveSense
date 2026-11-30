@@ -82,20 +82,22 @@ def segment_start_label(timestamp: str) -> str:
     )
 
 
+def audio_member_name(anchor: str, segment: dict, seen: set[str]) -> str:
+    """压缩包内单个音频成员名：主播名 · 该段开始时间；同名时补序号，避免互相覆盖。"""
+    base = f"{anchor or '直播'} · {segment_start_label(segment['start_at'])}"
+    name = f"{base}.wav"
+    index = 2
+    while name in seen:
+        name = f"{base} ({index}).wav"
+        index += 1
+    seen.add(name)
+    return name
+
+
 def audio_member_names(anchor: str, segments: list[dict]) -> list[str]:
     """压缩包内音频成员名：主播名 · 该段开始时间；同名时补序号，避免互相覆盖。"""
-    names: list[str] = []
     seen: set[str] = set()
-    for segment in segments:
-        base = f"{anchor or '直播'} · {segment_start_label(segment['start_at'])}"
-        name = f"{base}.wav"
-        index = 2
-        while name in seen:
-            name = f"{base} ({index}).wav"
-            index += 1
-        seen.add(name)
-        names.append(name)
-    return names
+    return [audio_member_name(anchor, segment, seen) for segment in segments]
 
 
 def request_scheme(scope: dict, settings: Settings) -> str:
@@ -750,14 +752,12 @@ def create_app(
             raise HTTPException(error.status, error.message) from error
         return {"deleted": deleted}
 
-    @app.get("/api/sessions/{session_id}/audio.zip")
-    async def download_session_audio(session_id: str):
+    async def session_zip_response(session_id: str) -> FileResponse:
         store = app.state.store
         session = store.session(session_id)
         if not session:
             raise HTTPException(404, "场次不存在。")
-        segments = store.segments(session_id, limit=1000)
-        if not segments:
+        if not store.segments(session_id, limit=1):
             raise HTTPException(404, "此场次尚无已保存完成的音频切片。")
 
         anchor = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f-\x9f]', "", session["anchor_name"] or "")[:40]
@@ -767,13 +767,20 @@ def create_app(
         zip_path = tmp_dir / f"session-{session_id}-{uuid4().hex}.zip"
 
         def build_zip() -> None:
+            seen: set[str] = set()
             try:
-                names = audio_member_names(anchor, segments)
                 with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as archive:
-                    for segment, member in zip(segments, names, strict=True):
-                        path = store.segment_path(segment)
-                        with path.open("rb") as source_file, archive.open(member, "w") as target:
-                            shutil.copyfileobj(source_file, target, length=1024 * 1024)
+                    offset = 0
+                    while True:
+                        page = store.segments(session_id, limit=500, offset=offset)
+                        if not page:
+                            break
+                        for segment in page:
+                            member = audio_member_name(anchor, segment, seen)
+                            path = store.segment_path(segment)
+                            with path.open("rb") as source_file, archive.open(member, "w") as target:
+                                shutil.copyfileobj(source_file, target, length=1024 * 1024)
+                        offset += len(page)
             except BaseException:
                 zip_path.unlink(missing_ok=True)
                 raise
@@ -793,6 +800,10 @@ def create_app(
             filename=filename,
             background=BackgroundTask(zip_path.unlink, missing_ok=True),
         )
+
+    @app.get("/api/sessions/{session_id}/audio.zip")
+    async def download_session_audio(session_id: str):
+        return await session_zip_response(session_id)
 
     @app.get("/api/segments/{segment_id}/audio")
     async def get_audio(segment_id: str, download: bool = False):

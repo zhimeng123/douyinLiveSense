@@ -26,6 +26,7 @@ from .auth import (
     AuthStore,
     LoginLimiter,
     sign_session,
+    verify_download_token,
     verify_session,
 )
 from .config import Settings
@@ -150,6 +151,9 @@ class AuthMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
+        if self.settings.mcp_enabled and path.startswith("/api/download/"):
+            await self.app(scope, receive, send)
+            return
         session = self._session(scope)
         if session:
             scope.setdefault("state", {})["session"] = session
@@ -804,6 +808,15 @@ def create_app(
     @app.get("/api/sessions/{session_id}/audio.zip")
     async def download_session_audio(session_id: str):
         return await session_zip_response(session_id)
+
+    if settings.mcp_enabled:
+
+        @app.get("/api/download/{token}")
+        async def download_signed(token: str):
+            payload = verify_download_token(app.state.auth.secret, token)
+            if payload is None:
+                raise HTTPException(403, "下载链接无效或已过期。")
+            return await session_zip_response(payload["s"])
 
     @app.get("/api/segments/{segment_id}/audio")
     async def get_audio(segment_id: str, download: bool = False):

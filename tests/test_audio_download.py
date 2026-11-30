@@ -1,3 +1,4 @@
+import time
 import zipfile
 from urllib.parse import unquote
 
@@ -6,6 +7,7 @@ from fastapi.testclient import TestClient
 
 from douyin_live_sense.app import audio_member_names, create_app, session_start_label
 from douyin_live_sense.audio import SegmentWriter
+from douyin_live_sense.auth import sign_download_token
 from douyin_live_sense.monitor import Monitor
 from douyin_live_sense.storage import Storage, utc_now
 
@@ -150,6 +152,77 @@ def test_session_zip_includes_more_than_one_thousand_segments(settings, auth):
                 names = archive.namelist()
                 assert len(names) == 1001
                 assert len(set(names)) == 1001
+    finally:
+        client.close()
+        store.close()
+
+
+def make_mcp_client(settings, auth):
+    from dataclasses import replace
+
+    resolved = replace(settings, mcp_enabled=True, public_url="https://example.test")
+    store = Storage(resolved.data_dir)
+    monitor = Monitor(store, resolved, FakeSource(), FakeCapture())
+    return store, TestClient(
+        create_app(resolved, monitor, auth=auth), base_url="http://127.0.0.1"
+    )
+
+
+def test_signed_download_works_without_cookie(settings, auth):
+    store, client = make_mcp_client(settings, auth)
+    session = store.create_session("123", "live", "主播", "标题")
+    add_ready_segments(store, settings, session["id"], 1)
+    token = sign_download_token(auth.secret, session["id"], int(time.time()) + 60)
+    try:
+        with client:
+            response = client.get(f"/api/download/{token}")
+            assert response.status_code == 200
+            assert response.headers["content-type"] == "application/zip"
+    finally:
+        client.close()
+        store.close()
+
+
+def test_signed_download_rejects_expired_and_tampered(settings, auth):
+    store, client = make_mcp_client(settings, auth)
+    session = store.create_session("123", "live", "主播", "标题")
+    add_ready_segments(store, settings, session["id"], 1)
+    expired = sign_download_token(auth.secret, session["id"], int(time.time()) - 1)
+    valid = sign_download_token(auth.secret, session["id"], int(time.time()) + 60)
+    try:
+        with client:
+            assert client.get(f"/api/download/{expired}").status_code == 403
+            assert client.get(f"/api/download/{valid}x").status_code == 403
+    finally:
+        client.close()
+        store.close()
+
+
+def test_signed_download_404_after_session_deleted(settings, auth):
+    store, client = make_mcp_client(settings, auth)
+    session = store.create_session("123", "live", "主播", "标题")
+    add_ready_segments(store, settings, session["id"], 1)
+    token = sign_download_token(auth.secret, session["id"], int(time.time()) + 60)
+    store.delete_session(session["id"])
+    try:
+        with client:
+            response = client.get(f"/api/download/{token}")
+            assert response.status_code == 404
+            assert response.json()["detail"] == "场次不存在。"
+    finally:
+        client.close()
+        store.close()
+
+
+def test_signed_download_route_absent_when_mcp_disabled(settings, auth):
+    store, client = make_client(settings, auth)
+    session = store.create_session("123", "live", "主播", "标题")
+    add_ready_segments(store, settings, session["id"], 1)
+    token = sign_download_token(auth.secret, session["id"], int(time.time()) + 60)
+    try:
+        with client:
+            login(client)
+            assert client.get(f"/api/download/{token}").status_code == 404
     finally:
         client.close()
         store.close()

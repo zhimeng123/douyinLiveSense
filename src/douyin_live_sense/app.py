@@ -1,12 +1,14 @@
 import asyncio
+import logging
 import re
 import shutil
 import time
 import zipfile
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated
+from urllib.parse import urlsplit
 from uuid import uuid4
 from zoneinfo import ZoneInfo
 
@@ -16,6 +18,7 @@ from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
+from starlette.routing import Route
 
 from . import archive
 from .analysis import AnalysisService
@@ -56,6 +59,7 @@ PUBLIC_PATHS = frozenset(
         "/api/login",
     }
 )
+logger = logging.getLogger(__name__)
 
 
 def header_value(scope: dict, name: bytes) -> str:
@@ -130,6 +134,12 @@ def session_token(scope: dict) -> str:
     return ""
 
 
+def bearer_token(scope: dict) -> str:
+    value = header_value(scope, b"authorization").strip()
+    scheme, _, token = value.partition(" ")
+    return token.strip() if scheme.lower() == "bearer" else ""
+
+
 class AuthMiddleware:
     """Reject unauthenticated HTTP and WebSocket traffic, except public assets."""
 
@@ -139,10 +149,12 @@ class AuthMiddleware:
         *,
         auth: AuthStore,
         settings: Settings,
+        limiter: LoginLimiter,
     ):
         self.app = app
         self.auth = auth
         self.settings = settings
+        self.limiter = limiter
 
     def _session(self, scope: dict) -> dict | None:
         token = session_token(scope)
@@ -155,6 +167,48 @@ class AuthMiddleware:
             await self.app(scope, receive, send)
             return
         path = scope.get("path", "")
+        if self.settings.mcp_enabled and (path == "/mcp" or path.startswith("/mcp/")):
+            if scope["type"] == "websocket":
+                await send({"type": "websocket.close", "code": 1008})
+                return
+            ip = client_ip(scope, self.settings)
+            retry_after = self.limiter.retry_after(ip)
+            if retry_after:
+                body = '{"detail":"尝试次数过多，请稍后再试。"}'.encode()
+                await send(
+                    {
+                        "type": "http.response.start",
+                        "status": 429,
+                        "headers": [
+                            (b"content-type", b"application/json; charset=utf-8"),
+                            (b"content-length", str(len(body)).encode()),
+                            (b"retry-after", str(retry_after).encode()),
+                        ],
+                    }
+                )
+                await send({"type": "http.response.body", "body": body})
+                return
+            token = bearer_token(scope)
+            if token and self.auth.verify(token):
+                self.limiter.reset(ip)
+                await self.app(scope, receive, send)
+                return
+            self.limiter.fail(ip)
+            logger.warning("MCP 鉴权失败：%s", ip)
+            body = '{"detail":"MCP 密码无效或缺失。"}'.encode()
+            await send(
+                {
+                    "type": "http.response.start",
+                    "status": 403,
+                    "headers": [
+                        (b"content-type", b"application/json; charset=utf-8"),
+                        (b"content-length", str(len(body)).encode()),
+                        (b"www-authenticate", b'Bearer realm="ValuSense"'),
+                    ],
+                }
+            )
+            await send({"type": "http.response.body", "body": body})
+            return
         if self.settings.mcp_enabled and path.startswith("/api/download/"):
             await self.app(scope, receive, send)
             return
@@ -254,43 +308,54 @@ def create_app(
     async def lifespan(app: FastAPI):
         store = monitor.store if monitor else None
         instance_lock = None
-        try:
-            settings.data_dir.mkdir(parents=True, exist_ok=True)
-            instance_lock = InstanceLock(store.data_dir if store else settings.data_dir)
-            store = store or Storage(settings.data_dir)
-            app.state.monitor = monitor or Monitor(
-                store, settings, preferences=preferences
-            )
-            if getattr(app.state.monitor, "preferences", None) is None:
-                # 注入的 Monitor 也要读同一份偏好，否则切片时长会静默回落到环境默认值。
-                app.state.monitor.preferences = preferences
-            app.state.store = store
-            await app.state.monitor.restore()
-            app.state.analysis = analysis or AnalysisService(
-                app.state.monitor, settings, preferences=preferences
-            )
-            await app.state.analysis.start()
+        async with AsyncExitStack() as stack:
+            if getattr(app.state, "mcp_server", None) is not None:
+                await stack.enter_async_context(app.state.mcp_server.session_manager.run())
             try:
-                yield
+                settings.data_dir.mkdir(parents=True, exist_ok=True)
+                instance_lock = InstanceLock(store.data_dir if store else settings.data_dir)
+                store = store or Storage(settings.data_dir)
+                app.state.monitor = monitor or Monitor(
+                    store, settings, preferences=preferences
+                )
+                if getattr(app.state.monitor, "preferences", None) is None:
+                    # 注入的 Monitor 也要读同一份偏好，否则切片时长会静默回落到环境默认值。
+                    app.state.monitor.preferences = preferences
+                app.state.store = store
+                await app.state.monitor.restore()
+                app.state.analysis = analysis or AnalysisService(
+                    app.state.monitor, settings, preferences=preferences
+                )
+                await app.state.analysis.start()
+                try:
+                    yield
+                finally:
+                    await app.state.monitor.shutdown()
+                    await app.state.analysis.shutdown()
             finally:
-                await app.state.monitor.shutdown()
-                await app.state.analysis.shutdown()
-        finally:
-            if instance_lock:
-                instance_lock.close()
-            if not monitor and store:
-                store.close()
+                if instance_lock:
+                    instance_lock.close()
+                if not monitor and store:
+                    store.close()
 
     app = FastAPI(title="抖音直播监听守卫", lifespan=lifespan)
     app.state.auth = auth
     app.state.limiter = limiter
     app.state.preferences = preferences
     app.state.models = ModelManager(settings)
-    app.add_middleware(AuthMiddleware, auth=auth, settings=settings)
+    if settings.mcp_enabled:
+        origin = settings.public_url or f"http://127.0.0.1:{settings.port}"
+        host = urlsplit(origin).hostname or ""
+        if origin.startswith("http://") and host not in {"127.0.0.1", "localhost", "::1"}:
+            logger.warning("DLS_MCP 已开启但使用明文 HTTP：登录密码会在网络中明文传输。")
+    app.add_middleware(AuthMiddleware, auth=auth, settings=settings, limiter=limiter)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=list(settings.allowed_hosts))
 
     @app.middleware("http")
     async def local_only(request, call_next):
+        path = request.url.path
+        if path == "/mcp" or path.startswith("/mcp/"):
+            return await call_next(request)
         # Bind to loopback and reject cross-origin mutations from unrelated websites.
         # Local browser requests have a matching Origin or no Origin.
         origin = request.headers.get("origin")
@@ -786,7 +851,10 @@ def create_app(
                         for segment in page:
                             member = audio_member_name(anchor, segment, seen)
                             path = store.segment_path(segment)
-                            with path.open("rb") as source_file, archive.open(member, "w") as target:
+                            with (
+                                path.open("rb") as source_file,
+                                archive.open(member, "w") as target,
+                            ):
                                 shutil.copyfileobj(source_file, target, length=1024 * 1024)
                         offset += len(page)
             except BaseException:
@@ -834,6 +902,15 @@ def create_app(
             path,
             media_type="audio/wav",
             filename=path.name if download else None,
+        )
+
+    if settings.mcp_enabled:
+        from .mcp_server import build_mcp_server
+
+        mcp_server, mcp_app = build_mcp_server(app, settings)
+        app.state.mcp_server = mcp_server
+        app.router.routes.append(
+            Route("/mcp", endpoint=mcp_app, methods=["GET", "POST", "DELETE"])
         )
 
     static = Path(__file__).parent / "static"

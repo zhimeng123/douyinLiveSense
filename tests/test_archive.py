@@ -1,6 +1,6 @@
 import pytest
-
 from conftest import FakeCapture, FakeSource
+
 from douyin_live_sense import archive
 from douyin_live_sense.monitor import Monitor
 from douyin_live_sense.storage import Storage, utc_now

@@ -1,6 +1,7 @@
 import os
 from dataclasses import dataclass
 from pathlib import Path
+from urllib.parse import urlsplit
 
 DEFAULT_ALLOWED_HOSTS = ("127.0.0.1", "localhost")
 SECURE_COOKIE_MODES = {"auto", "always", "never"}
@@ -52,6 +53,8 @@ class Settings:
     trust_proxy: bool = False
     secure_cookies: str = "auto"
     session_days: int = 7
+    mcp_enabled: bool = False
+    public_url: str = ""
 
     @property
     def auth_path(self) -> Path:
@@ -66,6 +69,11 @@ class Settings:
         secure_cookies = os.environ.get("DLS_SECURE_COOKIES", "auto").strip().lower() or "auto"
         if secure_cookies not in SECURE_COOKIE_MODES:
             raise ValueError("DLS_SECURE_COOKIES 必须为 auto、always 或 never。")
+        public_url = os.environ.get("DLS_PUBLIC_URL", "").strip().rstrip("/")
+        if public_url:
+            parsed = urlsplit(public_url)
+            if parsed.scheme not in {"http", "https"} or not parsed.netloc:
+                raise ValueError("DLS_PUBLIC_URL 必须是以 http:// 或 https:// 开头的完整地址。")
         return cls(
             data_dir=Path(os.environ.get("DLS_DATA_DIR", "data")).expanduser().resolve(),
             cookie=os.environ.get("DOUYIN_COOKIE", ""),
@@ -77,4 +85,6 @@ class Settings:
             trust_proxy=_parse_bool("DLS_TRUST_PROXY"),
             secure_cookies=secure_cookies,
             session_days=_parse_int("DLS_SESSION_DAYS", 7, 1, 90),
+            mcp_enabled=_parse_bool("DLS_MCP"),
+            public_url=public_url,
         )

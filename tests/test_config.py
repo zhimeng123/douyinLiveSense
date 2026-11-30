@@ -11,6 +11,8 @@ def test_defaults_are_loopback_and_seven_days(monkeypatch):
         "DLS_TRUST_PROXY",
         "DLS_SECURE_COOKIES",
         "DLS_SESSION_DAYS",
+        "DLS_MCP",
+        "DLS_PUBLIC_URL",
     ]:
         monkeypatch.delenv(key, raising=False)
     settings = Settings.from_env()
@@ -45,5 +47,28 @@ def test_proxy_settings_parse(monkeypatch):
 )
 def test_invalid_settings_fail_loudly(monkeypatch, key, value):
     monkeypatch.setenv(key, value)
+    with pytest.raises(ValueError):
+        Settings.from_env()
+
+
+def test_mcp_settings_default_off(monkeypatch):
+    monkeypatch.delenv("DLS_MCP", raising=False)
+    monkeypatch.delenv("DLS_PUBLIC_URL", raising=False)
+    settings = Settings.from_env()
+    assert settings.mcp_enabled is False
+    assert settings.public_url == ""
+
+
+def test_mcp_settings_parse(monkeypatch):
+    monkeypatch.setenv("DLS_MCP", "1")
+    monkeypatch.setenv("DLS_PUBLIC_URL", "https://live.example.com/")
+    settings = Settings.from_env()
+    assert settings.mcp_enabled is True
+    assert settings.public_url == "https://live.example.com"
+
+
+@pytest.mark.parametrize("value", ["live.example.com", "ftp://live.example.com", "https://"])
+def test_public_url_must_be_http(monkeypatch, value):
+    monkeypatch.setenv("DLS_PUBLIC_URL", value)
     with pytest.raises(ValueError):
         Settings.from_env()

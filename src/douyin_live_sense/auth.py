@@ -10,6 +10,7 @@ from pathlib import Path
 COOKIE_NAME = "dls_session"
 SESSION_COOKIE_PATH = "/"
 PASSWORD_ALPHABET = "abcdefghjkmnpqrstuvwxyzABCDEFGHJKMNPQRSTUVWXYZ23456789"
+DOWNLOAD_TOKEN_TTL = 6 * 3600
 
 _SCRYPT_N = 16384
 _SCRYPT_R = 8
@@ -152,6 +153,42 @@ def verify_session(secret: bytes, token: str, now: int | None = None) -> dict | 
     if expires_at <= current:
         return None
     return {"u": username, "exp": expires_at}
+
+
+def sign_download_token(secret: bytes, session_id: str, expires_at: int) -> str:
+    payload = _b64encode(
+        json.dumps(
+            {"p": "zip", "s": session_id, "e": int(expires_at)}, separators=(",", ":")
+        ).encode("utf-8")
+    )
+    signature = _b64encode(hmac.new(secret, payload.encode("ascii"), hashlib.sha256).digest())
+    return f"{payload}.{signature}"
+
+
+def verify_download_token(secret: bytes, token: str, now: int | None = None) -> dict | None:
+    try:
+        payload, signature = token.rsplit(".", 1)
+        expected = hmac.new(secret, payload.encode("ascii"), hashlib.sha256).digest()
+        if not hmac.compare_digest(_b64decode(signature), expected):
+            return None
+        data = json.loads(_b64decode(payload))
+        if data.get("p") != "zip":
+            return None
+        session_id = data.get("s")
+        expires_at = data.get("e")
+        if (
+            not isinstance(session_id, str)
+            or not session_id
+            or not isinstance(expires_at, int)
+            or isinstance(expires_at, bool)
+        ):
+            return None
+    except (ValueError, TypeError):
+        return None
+    current = int(time.time()) if now is None else int(now)
+    if expires_at <= current:
+        return None
+    return {"s": session_id, "e": expires_at}
 
 
 class LoginLimiter:

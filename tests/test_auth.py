@@ -6,7 +6,9 @@ from douyin_live_sense.auth import (
     AuthStore,
     LoginLimiter,
     generate_password,
+    sign_download_token,
     sign_session,
+    verify_download_token,
     verify_session,
 )
 
@@ -69,3 +71,13 @@ def test_login_limiter_locks_after_failures():
     assert limiter.retry_after("1.2.3.4", now=163) == 0
     limiter.reset("1.2.3.4")
     assert limiter.retry_after("1.2.3.4", now=104) == 0
+
+
+def test_download_token_round_trip_and_expiry(tmp_path):
+    store = AuthStore(tmp_path / "auth.json")
+    store.create("correct-horse-1234")
+    token = sign_download_token(store.secret, "session-1", expires_at=2_000_000_000)
+    assert verify_download_token(store.secret, token, now=1_900_000_000)["s"] == "session-1"
+    assert verify_download_token(store.secret, token, now=2_000_000_001) is None
+    assert verify_download_token(store.secret, token + "x", now=1_900_000_000) is None
+    assert verify_download_token(b"other-secret", token, now=1_900_000_000) is None

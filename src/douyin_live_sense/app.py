@@ -111,9 +111,13 @@ def request_scheme(scope: dict, settings: Settings) -> str:
 
 def client_ip(scope: dict, settings: Settings) -> str:
     if settings.trust_proxy:
-        forwarded = header_value(scope, b"x-forwarded-for").split(",")[0].strip()
-        if forwarded:
-            return forwarded
+        parts = [
+            part.strip()
+            for part in header_value(scope, b"x-forwarded-for").split(",")
+            if part.strip()
+        ]
+        if parts:
+            return parts[-1]
     client = scope.get("client")
     return client[0] if client else "unknown"
 

@@ -43,6 +43,23 @@
 
 `DELETE` 在该合集正在采集或存在未完成分析时返回 409。`audio.zip` 在没有已完成切片时返回 404。ZIP 临时文件写在 `data/tmp/`，下载结束后自动删除。
 
+## MCP 录音档案
+
+仅在设置 `DLS_MCP=true` 时注册，默认关闭（`/mcp` 与 `/api/download/*` 均不存在）。
+
+- 端点：`POST` / `GET` / `DELETE /mcp`（Streamable HTTP，JSON 响应），请求头携带 `Authorization: Bearer <管理员密码>`。
+- 鉴权：无密码或密码错误返回 403 `{"detail":"MCP 密码无效或缺失。"}`；同一 IP 连续失败 5 次锁定 5 分钟，返回 429 与 `Retry-After`。
+- 密码要求：供 MCP 客户端使用的管理员密码须为不含空格的可见 ASCII 字符串；网页登录不受此限制。
+
+| 工具 | 参数 | 说明与返回 |
+| --- | --- | --- |
+| `list_recording_collections` | `limit`（1–100，默认 20）、`offset`（>= 0，默认 0） | 按开始时间倒序列出录音集合，返回 `count`、`limit`、`offset`、`items` |
+| `get_recording_collection` | `session_id` | 返回场次详情，含 `segment_count` 与 `duration_seconds`；不存在时返回错误 |
+| `get_recording_collection_download_link` | `session_id` | 返回 `{url, expires_at, expires_in_seconds}`，有效期固定 21600 秒（6 小时）；无切片或不存在时报错 |
+| `delete_recording_collection` | `session_id` | 硬删除集合及其音频与分析记录，返回 `{deleted}`；采集中或存在 `pending`/`processing` 分析时拒绝 |
+
+签名下载链接：`GET /api/download/<token>` 使用 `auth.json` 中的 `session_secret` 进行 HMAC-SHA256 签名，有效期内（6 小时）无需登录 Cookie 即可下载整场 ZIP。无效或过期返回 403，集合已删除返回 404；执行 `reset-password` 轮换密钥后旧链接立即失效。
+
 ## 分析
 
 | 接口 | 用途 |

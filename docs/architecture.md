@@ -13,9 +13,13 @@
 | `providers.py`、`models.py` | 人物判断/转写适配器、模型准备与版本配置 |
 | `analysis_storage.py`、`analysis_audio.py` | 请求、人物和发言持久化，窗口上下文与音频来源 |
 | `transcripts.py` | 按时间排序并原子导出文档 |
-| `app.py`、`static/` | 本机 HTTP API、网页及轮询 |
-| `auth.py`、`security.py` | 单管理员密码、会话签名、日志脱敏 |
+| `archive.py` | 共享档案列表、场次详情与删除规则（HTTP 与 MCP 共用） |
+| `mcp_server.py` | MCP 录音档案工具与 Streamable HTTP 传输配置 |
+| `app.py`、`static/` | 本机 HTTP API、签名下载、MCP 挂载与鉴权、网页及轮询 |
+| `auth.py`、`security.py` | 单管理员密码、会话与下载链接签名、日志脱敏 |
 | `scripts/` | 一键准备（`setup.sh`）与启动服务（`run.sh`） |
+
+HTTP 路由（`GET/DELETE /api/sessions*`）与 `mcp_server.py` 的 MCP 工具共用 `archive.py` 业务函数，保持同一套 404/409 删除与详情校验规则。
 
 ## 音频与时间
 

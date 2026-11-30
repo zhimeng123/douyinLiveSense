@@ -35,6 +35,8 @@
 | `DLS_SECURE_COOKIES` | `auto` | Cookie 安全策略：`auto`、`always`、`never` |
 | `DLS_SESSION_DAYS` | `7` | 登录 Cookie 有效天数，范围 1–90 |
 | `DLS_ADMIN_PASSWORD` | 空 | 自动化部署时给 `init-auth` / `reset-password` 使用的初始密码 |
+| `DLS_MCP` | `false` | 是否开启 `/mcp` 录音档案 MCP 服务与 `/api/download/<token>` 签名下载路由 |
+| `DLS_PUBLIC_URL` | 空 | 反向代理后的公开地址（`http://` 或 `https://`），用于生成下载链接与 MCP Origin 校验 |
 | `HF_TOKEN` | 空 | 高级回退，仅用于兼容已有环境；网页保存的 Token 优先存到 `data/models/hf_token` |
 
 修改 `DOUYIN_COOKIE`、监听地址等运行配置后需要重启服务。Cookie 不写入数据库或 API，日志会隐藏 Cookie 与带签名的播放地址。
@@ -109,6 +111,36 @@ Linux 安装 FFmpeg：Debian/Ubuntu 用 `sudo apt update && sudo apt install -y 
 - 忘记密码：`uv run --env-file .env douyin-live-sense reset-password`，会重新生成会话密钥，已登录的浏览器全部失效。
 - 日常修改：登录后打开菜单“修改登录密码”，调用 `POST /api/password`，需要提供当前密码和新密码。
 - 连续 5 次密码错误后，同一 IP 锁定 5 分钟（内存计数，重启服务即清除）。
+
+## MCP 录音档案
+
+开启 `DLS_MCP=true` 后，应用会在 `/mcp` 提供 Streamable HTTP MCP 服务，使用与网页相同的管理员密码鉴权（`Authorization: Bearer <管理员密码>`）。供 MCP 使用的密码须为不含空格的可见 ASCII 字符串。
+
+- **本机使用**：设置 `DLS_MCP=true`，客户端连接 `http://127.0.0.1:8787/mcp`。
+- **反向代理**：设置 `DLS_MCP=true` 与 `DLS_PUBLIC_URL=https://live.example.com`，并把域名加入 `DLS_ALLOWED_HOSTS`。反代透传 `Authorization` 头即可，无需新增路由。
+- **传输安全**：仅在回环地址或可信局域网内使用明文 HTTP；跨设备公网访问必须经 HTTPS 反代，否则登录密码会明文传输。
+- **下载链接**：`get_recording_collection_download_link` 返回 6 小时有效的签名链接，域名与协议取决于 `DLS_PUBLIC_URL`，未配置时回退 `http://127.0.0.1:<DLS_PORT>`。
+
+OpenCode 配置示例：
+
+```json
+{
+  "mcp": {
+    "valusense": {
+      "type": "remote",
+      "url": "https://live.example.com/mcp",
+      "headers": {"Authorization": "Bearer <管理员密码>"}
+    }
+  }
+}
+```
+
+Claude Code 配置示例：
+
+```sh
+claude mcp add --transport http valusense https://live.example.com/mcp \
+  --header "Authorization: Bearer <管理员密码>"
+```
 
 ## 备份与迁移
 

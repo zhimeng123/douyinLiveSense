@@ -61,6 +61,41 @@ https://live.douyin.com/?live_web_rid=123456789
 
 **档案与导出**：展开“音频档案”里的场次，可回听切片、下载单段、下载整场 ZIP（按主播名与时间命名）、下载 TXT / Markdown / JSONL，或删除整个合集。整场下载包含全部已生成发言，不受网页已加载条数限制。
 
+## 通过 MCP 使用
+
+ValuSense 可选提供 MCP 录音档案服务，让支持 MCP 的 agent 列出、查看、下载或删除录音合集。默认关闭；开启后使用与网页相同的管理员密码鉴权。MCP 密码须为不含空格的可见 ASCII 字符串。
+
+在项目根目录 `.env` 中启用服务：
+
+```dotenv
+DLS_MCP=true
+```
+
+本机客户端可连接 `http://127.0.0.1:8787/mcp`。跨设备访问时，应通过 HTTPS 反向代理提供 MCP，并配置 `DLS_PUBLIC_URL` 和 `DLS_ALLOWED_HOSTS`；不要将应用的 8787 端口直接暴露到公网。客户端配置需透传管理员密码：
+
+```json
+{
+  "mcp": {
+    "valusense": {
+      "type": "remote",
+      "url": "https://live.example.com/mcp",
+      "headers": {"Authorization": "Bearer <管理员密码>"}
+    }
+  }
+}
+```
+
+Claude Code 也可通过命令添加：
+
+```sh
+claude mcp add --transport http valusense https://live.example.com/mcp \\
+  --header "Authorization: Bearer <管理员密码>"
+```
+
+当前提供四项工具：`list_recording_collections` 列出场次、`get_recording_collection` 查看详情、`get_recording_collection_download_link` 获取 6 小时有效的整场 ZIP 链接、`delete_recording_collection` 永久删除合集及其音频和分析记录。删除不可恢复；采集中或分析中的合集不能删除。
+
+远程 agent 要下载音频时，ValuSense 生成的签名链接也必须能从 agent 所在设备访问。配置 `DLS_PUBLIC_URL` 后链接使用该地址；未配置时会回退到 `http://127.0.0.1:<DLS_PORT>`，这只适用于与服务同机的客户端。完整配置见[部署与配置](docs/deploy.md#MCP-录音档案)。
+
 **修改密码**：菜单 →“修改登录密码”，需要先输入当前密码。忘记密码时执行下面的命令重置，已登录的浏览器会全部失效：
 
 ```sh

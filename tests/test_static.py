@@ -536,3 +536,19 @@ def test_delete_session_uses_inline_confirmation():
     assert "removedSessions" in js
     assert "确认删除" in js
     assert "/api/sessions/${view.id}`, { method: \"DELETE\" }" in js
+
+
+def test_multi_room_frontend_structure():
+    html = (STATIC / "index.html").read_text()
+    js = (STATIC / "app.js").read_text()
+    assert "<textarea" in html and 'id="room"' in html
+    assert 'id="room-list"' in html
+    assert 'id="room-quota"' in html
+    assert 'id="sessions-room-filter"' in html
+    assert "全部停止" in html
+    assert "roomCards" in js
+    assert "/api/monitor/rooms/" in js
+    assert "room_id=" in js or "room_id" in js
+    # analysis-bar ids preserved
+    for element in ("realtime", "realtime-hint", "analyse-current", "analysis-progress"):
+        assert f'id="{element}"' in html

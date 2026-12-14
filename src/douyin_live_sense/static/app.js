@@ -12,6 +12,7 @@ const state = {
   sessionsOffset: 0, queueOffset: 0, busy: false, connected: false,
   refreshRunning: false, tick: 0, actionError: null, monitor: null,
   monitorEnabled: false, analysisBusy: false, sessions: new Map(),
+  roomCards: new Map(), sessionsRoomFilter: "",
   visibleSessions: new Set(), pinnedSession: null, route: "home",
   removedSessions: new Set(),
   homeTab: "douyin", lastMode: undefined,
@@ -418,6 +419,7 @@ function renderMonitor(data) {
     $("start").disabled = true;
     $("stop").disabled = true;
     $("room").disabled = true;
+    if (data.rooms?.length) renderRoomList(data);
     updateBadge();
     notice(data.last_error || state.actionError);
     return;
@@ -432,10 +434,11 @@ function renderMonitor(data) {
   $("retry").textContent = data.retry_in_seconds !== null ? `${Math.ceil(data.retry_in_seconds)} 秒后检查` : "";
   $("save-path").textContent = data.data_dir;
   $("save-path").title = data.data_dir;
-  $("start").disabled = state.busy || data.enabled;
-  $("stop").disabled = state.busy || (!data.enabled && !data.session_id);
-  $("room").disabled = data.enabled || state.busy;
-  if (data.enabled) $("room").value = data.room_id;
+  $("start").disabled = state.busy;
+  $("stop").disabled = state.busy || !data.enabled;
+  $("room").disabled = state.busy;
+  $("room-quota").textContent = `运行中 ${data.active_count ?? 0} / ${data.max_rooms ?? 10}`;
+  if (data.rooms?.length) renderRoomList(data);
   updateBadge();
   notice(data.last_error || state.actionError);
 }
@@ -445,6 +448,116 @@ function reconcile(parent, children) {
     if (parent.children[index] !== child) parent.insertBefore(child, parent.children[index] || null);
   });
   while (parent.children.length > children.length) parent.lastElementChild.remove();
+}
+function createRoomCard(roomId) {
+  const root = node("article", undefined, "room-card");
+  const dot = node("span", undefined, "connection-dot");
+  const heading = node("strong", `直播间 ${roomId}`);
+  const number = node("small", roomId);
+  const badge = node("span", "已停止", "badge stopped");
+  const head = node("div", undefined, "room-card-head");
+  head.append(dot, heading, number, badge);
+  const liveTitle = node("p", "", "room-live-title subtle");
+  const error = node("p", "", "archive-error");
+  error.hidden = true;
+  const metrics = node("div", undefined, "room-metrics");
+  const durationEl = node("strong", "00:00:00");
+  const countEl = node("strong", "0 段");
+  const lastEl = node("strong", "—");
+  for (const [label, el] of [
+    ["当前场次采集时长", durationEl],
+    ["已保存音频段", countEl],
+    ["最近音频到达时刻", lastEl],
+  ]) {
+    const item = node("div");
+    item.append(node("span", label), el);
+    metrics.append(item);
+  }
+  const actions = node("div", undefined, "room-actions");
+  const toggle = button("开启", () => toggleRoom(roomId), "secondary");
+  const remove = button("移除", () => removeRoomCard(roomId), "text-button danger");
+  const realtimeLabel = node("label", undefined, "switch room-realtime");
+  const realtimeInput = node("input", undefined);
+  realtimeInput.type = "checkbox";
+  realtimeInput.setAttribute("role", "switch");
+  realtimeInput.onchange = () => setRoomRealtime(roomId, realtimeInput.checked);
+  const track = node("span", undefined, "switch-track");
+  track.append(node("i"));
+  realtimeLabel.append(realtimeInput, track, node("span", "实时分析", "switch-label"));
+  const analyse = button("补齐未分析切片", () => analyseRoom(roomId), "secondary");
+  actions.append(toggle, remove, realtimeLabel, analyse);
+  root.append(head, liveTitle, error, metrics, actions);
+  return {
+    root, dot, heading, number, badge, liveTitle, error,
+    durationEl, countEl, lastEl, toggle, remove, realtimeInput, analyse, roomId,
+  };
+}
+async function toggleRoom(roomId) {
+  const room = state.monitor?.rooms?.find((r) => r.room_id === roomId);
+  state.busy = true;
+  try {
+    if (room?.enabled) await post("/api/monitor/stop", { room: roomId });
+    else await post("/api/monitor/start", { room: roomId, realtime_analysis: !!room?.realtime_analysis });
+  } catch (error) { state.actionError = error.message; notice(error.message); }
+  finally { state.busy = false; await refresh(true); }
+}
+async function removeRoomCard(roomId) {
+  state.busy = true;
+  try { await api(`/api/monitor/rooms/${roomId}`, { method: "DELETE" }); }
+  catch (error) { state.actionError = error.message; notice(error.message); }
+  finally { state.busy = false; await refresh(true); }
+}
+async function setRoomRealtime(roomId, enabled) {
+  try {
+    await api(`/api/monitor/rooms/${roomId}/realtime`, {
+      method: "PUT", headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ enabled }),
+    });
+  } catch (error) { state.actionError = error.message; notice(error.message); }
+  finally { await refresh(true); }
+}
+async function analyseRoom(roomId) {
+  const room = state.monitor?.rooms?.find((r) => r.room_id === roomId);
+  if (room?.session_id) await requestSession(room.session_id);
+}
+function updateRoomCard(card, room, data) {
+  const localActive = data.mode === "local";
+  card.dot.className = `connection-dot ${room.state}`;
+  card.heading.textContent = room.anchor_name || `直播间 ${room.room_id}`;
+  card.number.textContent = room.room_id;
+  card.badge.textContent = labels[room.state] || room.state;
+  card.badge.className = `badge ${room.state}`;
+  card.liveTitle.textContent = room.title || (room.state === "waiting" ? "直播间尚未开播，守卫会持续等待。" : "");
+  card.error.textContent = room.last_error || "";
+  card.error.hidden = !room.last_error;
+  card.durationEl.textContent = duration(room.captured_seconds);
+  card.countEl.textContent = `${room.segment_count} 段`;
+  card.lastEl.textContent = room.last_audio_at ? `${clock(room.last_audio_at)} 北京时间` : "—";
+  card.lastEl.title = stamp(room.last_audio_at);
+  card.toggle.textContent = room.enabled ? "停止" : "开启";
+  card.toggle.disabled = state.busy || (!room.enabled && localActive);
+  card.remove.disabled = state.busy || room.enabled;
+  card.realtimeInput.checked = !!room.realtime_analysis;
+  card.realtimeInput.disabled = !state.recognition || state.busy;
+  card.analyse.disabled = !state.recognition || !room.session_id;
+}
+function renderRoomList(data) {
+  state.roomCards ??= new Map();
+  const rooms = data.rooms || [];
+  const cards = [];
+  for (const room of rooms) {
+    let card = state.roomCards.get(room.room_id);
+    if (!card) {
+      card = createRoomCard(room.room_id);
+      state.roomCards.set(room.room_id, card);
+    }
+    updateRoomCard(card, room, data);
+    cards.push(card.root);
+  }
+  for (const roomId of [...state.roomCards.keys()]) {
+    if (!rooms.some((room) => room.room_id === roomId)) state.roomCards.delete(roomId);
+  }
+  reconcile($("room-list"), cards);
 }
 function createReport(path, note) {
   const root = node("div", undefined, "report");
@@ -609,8 +722,33 @@ function renderSessionList() {
     if (!$('sessions').querySelector('.empty')) $("sessions").replaceChildren(node("p", "暂无采集记录", "empty"));
   } else reconcile($("sessions"), views.map((v) => v.root));
 }
+function syncSessionRoomOptions(sessions) {
+  const select = $("sessions-room-filter");
+  if (!select) return;
+  const known = new Map();
+  for (const session of sessions) {
+    if (session.room_id && session.room_id !== "local") {
+      known.set(session.room_id, session.anchor_name || `直播间 ${session.room_id}`);
+    }
+  }
+  for (const room of state.monitor?.rooms || []) {
+    known.set(room.room_id, room.anchor_name || `直播间 ${room.room_id}`);
+  }
+  const current = select.value || state.sessionsRoomFilter || "";
+  const options = [node("option", "全部直播间")];
+  options[0].value = "";
+  for (const [roomId, name] of known) {
+    const option = node("option", `${name} · ${roomId}`);
+    option.value = roomId;
+    options.push(option);
+  }
+  select.replaceChildren(...options);
+  select.value = [...known.keys()].includes(current) ? current : "";
+}
 async function loadSessions() {
-  const sessions = await api(`/api/sessions?limit=50&offset=${state.sessionsOffset}`);
+  const filter = state.sessionsRoomFilter ? `&room_id=${encodeURIComponent(state.sessionsRoomFilter)}` : "";
+  const sessions = await api(`/api/sessions?limit=50&offset=${state.sessionsOffset}${filter}`);
+  syncSessionRoomOptions(sessions);
   state.visibleSessions = new Set(sessions.map((s) => s.id));
   for (const session of sessions) {
     if (state.removedSessions.has(session.id)) continue;
@@ -1273,6 +1411,18 @@ async function act(path, body) {
 $("monitor-form").onsubmit = (event) => {
   event.preventDefault();
   act("/api/monitor/start", { room: $("room").value, realtime_analysis: $("realtime").checked });
+};
+$("room").onkeydown = (event) => {
+  // Enter 提交，Shift+Enter 换行输入下一个直播间。
+  if (event.key === "Enter" && !event.shiftKey) {
+    event.preventDefault();
+    $("monitor-form").requestSubmit();
+  }
+};
+$("sessions-room-filter").onchange = async () => {
+  state.sessionsRoomFilter = $("sessions-room-filter").value;
+  state.sessionsOffset = 0;
+  try { await loadSessions(); } catch (error) { notice(error.message); }
 };
 $("stop").onclick = () => act("/api/monitor/stop");
 $("analyse-current").onclick = async () => {

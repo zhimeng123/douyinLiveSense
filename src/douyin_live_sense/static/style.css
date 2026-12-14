@@ -1043,3 +1043,71 @@ summary { cursor: pointer; line-height: 1.7; outline-offset: -3px; }
   .card-heading h2 { font-size: 16px; }
   .badge { padding: 5px 8px; }
 }
+
+textarea#room {
+  flex: 1;
+  min-width: 0;
+  padding: 12px 16px;
+  background: #f8faf6;
+  border: 1px solid #dbe3d9;
+  border-radius: 8px;
+  font-size: 14px;
+  color: #283f35;
+  resize: vertical;
+}
+textarea#room:focus {
+  outline: 2px solid #51816b;
+  outline-offset: 1px;
+}
+#room-quota { margin: 8px 2px 0; }
+.room-list {
+  display: grid;
+  gap: 12px;
+  padding: 0 30px 24px;
+}
+.room-card {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  padding: 14px 16px;
+  background: #fbfcf9;
+}
+.room-card-head {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.room-card-head .badge { margin-left: auto; }
+.room-live-title { margin: 8px 0 0; }
+.room-metrics {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 14px;
+  margin-top: 12px;
+}
+.room-metrics span {
+  display: block;
+  font-size: 12px;
+  color: var(--muted);
+  margin-bottom: 6px;
+}
+.room-metrics strong {
+  display: block;
+  font-size: 17px;
+  font-weight: 550;
+  font-variant-numeric: tabular-nums;
+}
+.room-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+  margin-top: 14px;
+}
+.room-realtime { margin-bottom: 0; }
+@media (max-width: 640px) {
+  .room-list { padding: 0 16px 18px; }
+  .room-metrics { grid-template-columns: 1fr 1fr; }
+  .input-row { flex-wrap: wrap; }
+  textarea#room { flex-basis: 100%; }
+}

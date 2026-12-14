@@ -42,7 +42,7 @@
         <div class="eyebrow">DOUYIN LIVE / AUDIO GUARD</div>
         <h1>开播即记录，<br class="mobile-only" />每一段声音都有迹可循。</h1>
         <p>
-          持续守卫一个直播间，自动等待开播与恢复连接，将音频按场次保存在本机。
+          同时守卫多个直播间，自动等待开播与恢复连接，将音频按场次保存在本机。
         </p>
       </section>
       <section class="monitor-card" aria-label="音频采集">
@@ -57,22 +57,23 @@
         </div>
         <div id="panel-douyin" class="mode-panel" role="tabpanel" aria-labelledby="tab-douyin">
         <form id="monitor-form">
-          <label for="room">直播间 ID 或链接</label>
+          <label for="room">直播间 ID 或链接（可多个，逗号或换行分隔）</label>
           <div class="input-row">
-            <input
+            <textarea
               id="room"
               name="room"
-              value="123456789"
-              placeholder="例如 123456789 或抖音直播链接"
-              required
-              maxlength="2048"
+              rows="2"
+              placeholder="例如 123456789，或每行一个直播间 ID / 链接"
+              maxlength="4096"
               autocomplete="off"
-            /><button id="start" type="submit" class="primary">
+            >123456789</textarea
+            ><button id="start" type="submit" class="primary">
               开启守卫 <span>→</span></button
             ><button id="stop" type="button" class="secondary" disabled>
-              停止
+              全部停止
             </button>
           </div>
+          <p id="room-quota" class="subtle">运行中 0 / 10</p>
         </form>
         <div id="notice" class="notice" role="alert" hidden></div>
         <div class="live-summary">
@@ -98,6 +99,7 @@
             ><strong id="last-audio" class="time-value">—</strong>
           </div>
         </div>
+        <div id="room-list" class="room-list" aria-label="直播间守卫列表"></div>
         </div>
         <div id="panel-local" class="mode-panel" role="tabpanel" aria-labelledby="tab-local" hidden>
         <form id="local-form">
@@ -156,6 +158,11 @@
       <section class="history-section" aria-labelledby="history-heading">
         <div class="section-heading">
           <div><div class="eyebrow">LOCAL ARCHIVE</div><h2 id="history-heading">音频档案</h2></div>
+          <label class="subtle" for="sessions-room-filter">直播间
+            <select id="sessions-room-filter">
+              <option value="">全部直播间</option>
+            </select>
+          </label>
           <span class="subtle">北京时间 · 音频接收时间</span>
         </div>
         <div id="sessions" class="archive-list"><p class="empty">暂无采集记录</p></div>

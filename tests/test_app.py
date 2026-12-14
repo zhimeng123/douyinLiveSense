@@ -26,7 +26,7 @@ def test_api_start_stop_conflict_and_validation(settings, auth):
         assert client.post("/api/monitor/start", json={"room": ""}).status_code == 422
         assert client.post("/api/monitor/start", json={"room": "123"}).status_code == 200
         assert client.post("/api/monitor/start", json={"room": "123"}).status_code == 200
-        assert client.post("/api/monitor/start", json={"room": "456"}).status_code == 409
+        assert client.post("/api/monitor/start", json={"room": "456"}).status_code == 200
         deadline = time.monotonic() + 2
         while client.get("/api/monitor").json()["state"] != "recording":
             assert time.monotonic() < deadline
@@ -138,4 +138,52 @@ def test_delete_session_blocked_while_analysing(settings, auth):
             )
         assert client.delete(f"/api/sessions/{session['id']}").status_code == 409
         assert store.session(session["id"]) is not None
+    store.close()
+
+
+def test_multi_room_api_lifecycle(settings, auth):
+    store = Storage(settings.data_dir)
+    monitor = Monitor(store, settings, FakeSource(), FakeCapture())
+    app = create_app(settings, monitor, auth=auth)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        login(client)
+        # Batch start via delimited room string.
+        response = client.post("/api/monitor/start", json={"room": "111, 222\n333"})
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["active_count"] == 3 and payload["max_rooms"] == 10
+        assert {r["room_id"] for r in payload["rooms"]} == {"111", "222", "333"}
+        assert set(payload["started_rooms"]) == {"111", "222", "333"}
+        # rooms list form also works and is idempotent.
+        assert client.post("/api/monitor/start", json={"rooms": ["111"]}).status_code == 200
+        # Invalid room -> 400, empty -> 422.
+        assert client.post("/api/monitor/start", json={"room": "nope"}).status_code == 400
+        assert client.post("/api/monitor/start", json={"room": "  "}).status_code == 422
+        # Wait for sessions of 111 and 222.
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline:
+            if monitor.rooms["111"].session and monitor.rooms["222"].session:
+                break
+            time.sleep(0.005)
+        assert monitor.rooms["111"].session and monitor.rooms["222"].session
+        # Deleting any active room session is blocked.
+        assert client.delete(f"/api/sessions/{monitor.rooms['222'].session['id']}").status_code == 409
+        # Stop only 111; others keep running and its card is retained.
+        stopped = client.post("/api/monitor/stop", json={"room": "111"})
+        assert stopped.status_code == 200
+        assert monitor.rooms["111"].state == "stopped" and monitor.rooms["222"].enabled
+        assert client.post("/api/monitor/stop", json={"room": "missing"}).status_code in (400, 404)
+        assert client.delete("/api/monitor/rooms/222").status_code == 409
+        assert client.delete("/api/monitor/rooms/111").status_code == 200
+        assert "111" not in {r["room_id"] for r in client.get("/api/monitor").json()["rooms"]}
+        assert client.delete("/api/monitor/rooms/111").status_code == 404
+        # Per-room realtime toggle requires local-model mode preference.
+        assert client.put("/api/monitor/rooms/222/realtime", json={"enabled": True}).status_code == 409
+        assert client.put("/api/monitor/rooms/nope/realtime", json={"enabled": True}).status_code == 404
+        # Sessions filter by room_id.
+        filtered = client.get("/api/sessions?room_id=222").json()
+        assert filtered and all(s["room_id"] == "222" for s in filtered)
+        # Stop all.
+        assert client.post("/api/monitor/stop").status_code == 200
+        assert client.get("/api/monitor").json()["active_count"] == 0
     store.close()

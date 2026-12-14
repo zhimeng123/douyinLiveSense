@@ -44,7 +44,7 @@ from .models import model_status
 from .monitor import Monitor, MonitorConflict
 from .platform_support import analysis_supported
 from .preferences import MAX_SEGMENT_SECONDS, MIN_SEGMENT_SECONDS, MODES, Preferences
-from .source import NeedsAttention
+from .source import NeedsAttention, normalize_room, parse_rooms
 from .storage import InstanceLock, Storage
 from .transcripts import chronological, speaker_label
 
@@ -247,8 +247,13 @@ class AuthMiddleware:
 
 
 class StartRequest(BaseModel):
-    room: str = Field(min_length=1, max_length=2048)
+    room: str = Field(default="", max_length=4096)
+    rooms: list[str] | None = None
     realtime_analysis: bool = False
+
+
+class StopRequest(BaseModel):
+    room: str | None = None
 
 
 class LoginRequest(BaseModel):
@@ -262,6 +267,7 @@ class PasswordChangeRequest(BaseModel):
 
 class RealtimeRequest(BaseModel):
     enabled: bool
+    room: str | None = None
 
 
 class PreferencesRequest(BaseModel):
@@ -439,12 +445,38 @@ def create_app(
     async def get_monitor():
         return app.state.monitor.status()
 
+    def requested_rooms(body: StartRequest) -> list[str]:
+        parts: list[str] = []
+        if body.rooms:
+            parts.extend(body.rooms)
+        if body.room and body.room.strip():
+            parts.append(body.room)
+        if not parts or all(not part.strip() for part in parts):
+            raise HTTPException(422, "请输入至少一个直播间 ID 或链接。")
+        rooms: list[str] = []
+        seen: set[str] = set()
+        for part in parts:
+            if not part.strip():
+                continue
+            try:
+                parsed = parse_rooms(part)
+            except ValueError as error:
+                raise HTTPException(400, str(error)) from error
+            for room_id in parsed:
+                if room_id not in seen:
+                    seen.add(room_id)
+                    rooms.append(room_id)
+        if not rooms:
+            raise HTTPException(422, "请输入至少一个直播间 ID 或链接。")
+        return rooms
+
     @app.post("/api/monitor/start")
     async def start_monitor(body: StartRequest):
         if body.realtime_analysis and not app.state.preferences.enabled():
             raise HTTPException(409, "请先在“网站配置 → 识别方式配置”选择“纯本地模型识别”。")
+        rooms = requested_rooms(body)
         try:
-            result = await app.state.monitor.start(body.room, body.realtime_analysis)
+            result = await app.state.monitor.start_many(rooms, body.realtime_analysis)
             app.state.analysis.sync_live()
             return result
         except MonitorConflict as error:
@@ -453,13 +485,72 @@ def create_app(
             raise HTTPException(400, str(error)) from error
 
     @app.post("/api/monitor/stop")
-    async def stop_monitor():
+    async def stop_monitor(body: StopRequest | None = None):
         previous = app.state.monitor.status()
+        if body is not None and body.room:
+            try:
+                room_id = normalize_room(body.room)
+            except ValueError as error:
+                raise HTTPException(404, "直播间守卫不存在。") from error
+            try:
+                result = await app.state.monitor.stop(room_id)
+            except KeyError as error:
+                raise HTTPException(404, "直播间守卫不存在。") from error
+            for room in previous.get("rooms", []):
+                if (
+                    room["room_id"] == room_id
+                    and room["realtime_analysis"]
+                    and room["session_id"]
+                ):
+                    app.state.analysis.request(room["session_id"])
+            app.state.analysis.sync_live()
+            return result
         result = await app.state.monitor.stop()
-        if previous["realtime_analysis"] and previous["session_id"]:
-            app.state.analysis.request(previous["session_id"])
+        if previous.get("mode") == "local":
+            if previous["realtime_analysis"] and previous["session_id"]:
+                app.state.analysis.request(previous["session_id"])
+        else:
+            for room in previous.get("rooms", []):
+                if room["realtime_analysis"] and room["session_id"]:
+                    app.state.analysis.request(room["session_id"])
         app.state.analysis.sync_live()
         return result
+
+    @app.delete("/api/monitor/rooms/{room_id}")
+    async def delete_room(room_id: str):
+        try:
+            normalized = normalize_room(room_id)
+        except ValueError as error:
+            raise HTTPException(404, "直播间守卫不存在。") from error
+        try:
+            app.state.monitor.remove_room(normalized)
+        except KeyError as error:
+            raise HTTPException(404, "直播间守卫不存在。") from error
+        except MonitorConflict as error:
+            raise HTTPException(409, str(error)) from error
+        return {"removed": normalized, "ok": True}
+
+    @app.put("/api/monitor/rooms/{room_id}/realtime")
+    async def set_room_realtime(room_id: str, body: RealtimeRequest):
+        try:
+            normalized = normalize_room(room_id)
+        except ValueError as error:
+            raise HTTPException(404, "直播间守卫不存在。") from error
+        if normalized not in app.state.monitor.rooms:
+            raise HTTPException(404, "直播间守卫不存在。")
+        if body.enabled and not app.state.preferences.enabled():
+            raise HTTPException(409, "请先在“网站配置 → 识别方式配置”选择“纯本地模型识别”。")
+        if app.state.monitor.enabled:
+            try:
+                await app.state.analysis.set_realtime(body.enabled, room_id=normalized)
+            except KeyError as error:
+                raise HTTPException(404, "直播间守卫不存在。") from error
+            except MonitorConflict as error:
+                raise HTTPException(409, str(error)) from error
+        else:
+            app.state.monitor.set_room_realtime(normalized, body.enabled)
+        room = app.state.monitor.rooms[normalized]
+        return {"room_id": normalized, "realtime_analysis": body.enabled, **room.status()}
 
     @app.websocket("/api/local/audio")
     async def local_audio(websocket: WebSocket):
@@ -528,8 +619,16 @@ def create_app(
     async def set_realtime(body: RealtimeRequest):
         if body.enabled and not app.state.preferences.enabled():
             raise HTTPException(409, "请先在“网站配置 → 识别方式配置”选择“纯本地模型识别”。")
+        room_id: str | None = None
+        if body.room:
+            try:
+                room_id = normalize_room(body.room)
+            except ValueError as error:
+                raise HTTPException(404, "直播间守卫不存在。") from error
         try:
-            return await app.state.analysis.set_realtime(body.enabled)
+            return await app.state.analysis.set_realtime(body.enabled, room_id=room_id)
+        except KeyError as error:
+            raise HTTPException(404, "直播间守卫不存在。") from error
         except MonitorConflict as error:
             raise HTTPException(409, str(error)) from error
 
@@ -779,8 +878,9 @@ def create_app(
     async def get_sessions(
         limit: Annotated[int, Query(ge=1, le=100)] = 50,
         offset: Annotated[int, Query(ge=0)] = 0,
+        room_id: str | None = None,
     ):
-        return archive.list_sessions(app.state.store, limit, offset)
+        return archive.list_sessions(app.state.store, limit, offset, room_id=room_id)
 
     @app.get("/api/sessions/{session_id}/segments")
     async def get_segments(

@@ -9,8 +9,10 @@ class ArchiveError(Exception):
         self.status = status
 
 
-def list_sessions(store: Storage, limit: int = 20, offset: int = 0) -> list[dict]:
-    return store.sessions(limit, offset)
+def list_sessions(
+    store: Storage, limit: int = 20, offset: int = 0, room_id: str | None = None
+) -> list[dict]:
+    return store.sessions(limit, offset, room_id=room_id)
 
 
 def session_detail(store: Storage, session_id: str) -> dict:

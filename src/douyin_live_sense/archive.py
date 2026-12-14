@@ -24,8 +24,7 @@ def session_detail(store: Storage, session_id: str) -> dict:
 def delete_session(store: Storage, monitor: Monitor, session_id: str) -> str:
     if not store.session(session_id):
         raise ArchiveError("场次不存在。", 404)
-    recording = monitor.session
-    if recording and recording["id"] == session_id:
+    if session_id in monitor.active_session_ids():
         raise ArchiveError("该合集正在采集中，请先停止采集再删除。", 409)
     busy = store.db.execute(
         "SELECT 1 FROM analysis_runs WHERE session_id=? "

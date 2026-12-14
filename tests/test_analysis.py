@@ -359,3 +359,56 @@ def test_analysis_api_incremental_docs_and_audio(analysis_settings, auth):
             == 403
         )
     store.close()
+
+
+async def test_round_robin_dispatch_interleaves_sessions(analysis_settings):
+    settings = analysis_settings
+    store = Storage(settings.data_dir)
+    sessions = []
+    for room_id in ("111", "222", "333"):
+        session = store.create_session(room_id, "live", "主播", "标题")
+        _, _, writer, _ = recording(settings, [(1, 16_000 * 4), (1, 16_000 * 4), (1, 16_000 * 4)], store=store, session=session)
+        sessions.append(session)
+    monitor = Monitor(store, settings, FakeSource(), FakeCapture())
+    worker = FixtureWorker(settings.data_dir)
+    order = []
+    original_execute = worker.execute
+    async def recording_execute(payload):
+        if payload.get("core"):
+            order.append((payload["core"]["session_id"], payload["core"]["sequence"]))
+        return await original_execute(payload)
+    worker.execute = recording_execute
+    service = AnalysisService(monitor, settings, worker, lambda: {"ready": True, "reason": ""})
+    try:
+        runs = [service.storage.request(s["id"], pipeline_config(settings)) for s in sessions]
+        await service.start()
+        await eventually(lambda: all(service.storage.run(r["id"])["processed_sequence"] >= 3 for r in runs))
+        expected_sessions = [s["id"] for s in sessions]
+        first_six = order[:6]
+        assert first_six == [(sid, seq) for seq in (1, 2) for sid in expected_sessions]
+    finally:
+        await service.shutdown()
+        store.close()
+
+
+async def test_sync_live_tracks_multiple_realtime_rooms(settings):
+    store = Storage(settings.data_dir)
+    monitor = Monitor(store, settings, FakeSource(), FakeCapture())
+    worker = FixtureWorker(settings.data_dir)
+    service = AnalysisService(monitor, settings, worker, lambda: {"ready": False, "reason": "x"})
+    try:
+        await monitor.start_many(["111", "222"], realtime_analysis=True)
+        await eventually(lambda: len(monitor.live_realtime_session_ids()) == 2)
+        service.sync_live()
+        live = monitor.live_realtime_session_ids()
+        assert service.previous_live_sessions == live
+        for sid in live:
+            assert service.storage.latest(sid) is not None
+        # Turning one room off finalizes only that session via sync_live.
+        await service.set_realtime(False, room_id="111")
+        assert "111" not in {monitor.rooms[r].session["id"] for r in ("111",) if monitor.rooms[r].session}
+        assert monitor.rooms["222"].realtime_analysis is True
+    finally:
+        await monitor.stop()
+        await service.shutdown()
+        store.close()

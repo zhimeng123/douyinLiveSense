@@ -97,7 +97,9 @@ class AnalysisService:
         self.readiness = readiness or (lambda: model_status(settings))
         self.task = None
         self.wake = asyncio.Event()
-        self.previous_live_session = None
+        self.previous_live_sessions: set[str] = set()
+        self.dispatch_order: dict[str, float] = {}
+        self._dispatch_counter = 0.0
         self.current_job = None
         self.current_started = None
         self.last_error = None
@@ -111,14 +113,12 @@ class AnalysisService:
     def sync_live(self) -> None:
         if self.preferences and not self.preferences.enabled():
             return
-        guard = self.monitor.store.guard()
-        session = self.monitor.session
-        live_id = session["id"] if session and guard["realtime_analysis"] else None
-        if self.previous_live_session and self.previous_live_session != live_id:
-            self.request(self.previous_live_session)
-        if live_id:
-            self.request(live_id)
-        self.previous_live_session = live_id
+        live_ids = self.monitor.live_realtime_session_ids()
+        for session_id in self.previous_live_sessions - live_ids:
+            self.request(session_id)
+        for session_id in live_ids:
+            self.request(session_id)
+        self.previous_live_sessions = set(live_ids)
 
     def request(self, session_id: str, retry: bool = False) -> dict:
         if self.preferences and not self.preferences.enabled():
@@ -162,19 +162,35 @@ class AnalysisService:
         result["active"] = active
         return result
 
-    async def set_realtime(self, enabled: bool) -> dict:
+    async def set_realtime(self, enabled: bool, room_id: str | None = None) -> dict:
         async with self.monitor.lock:
             if not self.monitor.enabled:
                 raise MonitorConflict("请先开启监听或本机录音，再切换实时分析。")
-            self.monitor.store.set_realtime(enabled)
-            if self.monitor.session:
-                self.request(self.monitor.session["id"])
+            if room_id is not None:
+                self.monitor.set_room_realtime(room_id, enabled)
+                room = self.monitor.rooms[room_id]
+                if enabled and room.session:
+                    self.request(room.session["id"])
+            elif self.monitor.mode == "local":
+                self.monitor.store.set_realtime(enabled)
+                if self.monitor.session:
+                    self.request(self.monitor.session["id"])
+            elif self.monitor.rooms:
+                for room in list(self.monitor.rooms.values()):
+                    if room.enabled:
+                        self.monitor.set_room_realtime(room.room_id, enabled)
+                        if room.session:
+                            self.request(room.session["id"])
+            else:
+                self.monitor.store.set_realtime(enabled)
+                if self.monitor.session:
+                    self.request(self.monitor.session["id"])
             self.sync_live()
         return self.status()
 
     def status(self) -> dict:
         return {
-            "realtime_analysis": bool(self.monitor.store.guard()["realtime_analysis"]),
+            "realtime_analysis": self.monitor.status()["realtime_analysis"],
             "models": self.readiness(),
             "worker_state": "processing" if self.current_job else "idle",
             "active_run_id": self.current_job["run_id"] if self.current_job else None,
@@ -203,7 +219,17 @@ class AnalysisService:
                 self.wake.clear()
                 ready = self.readiness()
                 current_id = self.monitor.session["id"] if self.monitor.session else None
-                for run in self.storage.runs(current_id):
+                # Segment-scope reanalysis keeps top priority; session runs are
+                # dispatched round-robin by least-recently-dispatched order so a
+                # busy room cannot starve the others.
+                all_runs = self.storage.runs(current_id)
+                segment_runs = [r for r in all_runs if r["scope"] == "segment"]
+                session_runs = sorted(
+                    (r for r in all_runs if r["scope"] != "segment"),
+                    key=lambda r: (self.dispatch_order.get(r["id"], 0.0), r["created_at"], r["id"]),
+                )
+                executed = False
+                for run in segment_runs + session_runs:
                     if run["state"] == "needs_attention":
                         continue
                     if (
@@ -221,9 +247,12 @@ class AnalysisService:
                         run = self.storage.bind_models(run, pipeline_config(self.settings))
                     job = self.storage.next_job(run, self._is_live(run))
                     if job:
+                        self._dispatch_counter += 1
+                        self.dispatch_order[run["id"]] = self._dispatch_counter
                         await self._execute(job)
+                        executed = True
                         break
-                else:
+                if not executed:
                     if time.monotonic() - self.last_export_check > 10:
                         self.last_export_check = time.monotonic()
                         for run in self.storage.runs(current_id):
@@ -251,9 +280,7 @@ class AnalysisService:
     def _is_live(self, run: dict) -> bool:
         return bool(
             run["scope"] == "session"
-            and self.monitor.store.guard()["realtime_analysis"]
-            and self.monitor.session
-            and self.monitor.session["id"] == run["session_id"]
+            and run["session_id"] in self.monitor.live_realtime_session_ids()
         )
 
     async def _execute(self, job: dict) -> None:

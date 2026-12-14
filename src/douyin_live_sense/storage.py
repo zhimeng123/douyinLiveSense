@@ -66,18 +66,27 @@ class Storage:
         """)
         self._migrate_analysis()
 
+    def _make_backup(self, label: str) -> None:
+        # SQLite's backup API includes committed WAL pages, unlike a file copy.
+        backup = self.data_dir / "backups" / f"{label}-{uuid4().hex}.sqlite3"
+        backup.parent.mkdir(parents=True, exist_ok=True)
+        with sqlite3.connect(backup) as target:
+            self.db.backup(target)
+
     def _migrate_analysis(self) -> None:
         version = self.db.execute("PRAGMA user_version").fetchone()[0]
-        if version > 2:
+        if version > 3:
             raise RuntimeError("数据库版本比当前程序新，请使用对应版本程序。")
-        if version == 2:
+        if version == 3:
             return
-        # SQLite's backup API includes committed WAL pages, unlike a file copy.
+        original_version = version
+        if version == 2:
+            if self.db.execute("SELECT 1 FROM sessions LIMIT 1").fetchone():
+                self._make_backup(f"before-rooms-v{version}")
+            self._migrate_v3()
+            return
         if self.db.execute("SELECT 1 FROM sessions LIMIT 1").fetchone():
-            backup = self.data_dir / "backups" / f"before-analysis-v{version}-{uuid4().hex}.sqlite3"
-            backup.parent.mkdir(parents=True, exist_ok=True)
-            with sqlite3.connect(backup) as target:
-                self.db.backup(target)
+            self._make_backup(f"before-analysis-v{version}")
         statements = [
             "ALTER TABLE guard ADD COLUMN realtime_analysis INTEGER NOT NULL DEFAULT 0",
             """CREATE TABLE epochs (
@@ -150,6 +159,109 @@ class Storage:
                     ],
                 )
             self.db.execute("PRAGMA user_version=2")
+        self._migrate_v3()
+
+    def _migrate_v3(self) -> None:
+        now = utc_now()
+        with self.db:
+            self.db.execute("""
+                CREATE TABLE IF NOT EXISTS room_guards (
+                    room_id TEXT PRIMARY KEY,
+                    enabled INTEGER NOT NULL DEFAULT 0,
+                    realtime_analysis INTEGER NOT NULL DEFAULT 0,
+                    last_error TEXT,
+                    sort_order INTEGER NOT NULL DEFAULT 0,
+                    created_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
+            columns = {row[1] for row in self.db.execute("PRAGMA table_info(guard)")}
+            guard = self.db.execute("SELECT * FROM guard WHERE id=1").fetchone()
+            if guard and guard["room_id"] and guard["room_id"] != "local":
+                realtime = guard["realtime_analysis"] if "realtime_analysis" in columns else 0
+                self.db.execute(
+                    "INSERT OR IGNORE INTO room_guards"
+                    "(room_id,enabled,realtime_analysis,last_error,sort_order,created_at,updated_at) "
+                    "VALUES (?,?,?,?,0,?,?)",
+                    (guard["room_id"], guard["enabled"], realtime, guard["last_error"], now, now),
+                )
+            self.db.execute("PRAGMA user_version=3")
+
+    def room_guards(self) -> list[dict]:
+        return [
+            dict(row)
+            for row in self.db.execute(
+                "SELECT * FROM room_guards ORDER BY sort_order ASC, created_at ASC, room_id ASC"
+            ).fetchall()
+        ]
+
+    def room_guard(self, room_id: str) -> dict | None:
+        row = self.db.execute(
+            "SELECT * FROM room_guards WHERE room_id=?", (room_id,)
+        ).fetchone()
+        return dict(row) if row else None
+
+    def upsert_room_guard(
+        self,
+        room_id: str,
+        *,
+        enabled: bool,
+        realtime_analysis: bool | None = None,
+        last_error: str | None = None,
+    ) -> dict:
+        # realtime_analysis=None keeps the stored value; last_error="" clears it.
+        now = utc_now()
+        existing = self.room_guard(room_id)
+        with self.db:
+            if existing is None:
+                sort_order = self.db.execute(
+                    "SELECT COALESCE(MAX(sort_order),-1)+1 FROM room_guards"
+                ).fetchone()[0]
+                self.db.execute(
+                    "INSERT INTO room_guards(room_id,enabled,realtime_analysis,last_error,"
+                    "sort_order,created_at,updated_at) VALUES (?,?,?,?,?,?,?)",
+                    (
+                        room_id,
+                        int(enabled),
+                        int(realtime_analysis) if realtime_analysis is not None else 0,
+                        last_error or None,
+                        sort_order,
+                        now,
+                        now,
+                    ),
+                )
+            else:
+                self.db.execute(
+                    "UPDATE room_guards SET enabled=?,"
+                    "realtime_analysis=CASE WHEN ? IS NULL THEN realtime_analysis ELSE ? END,"
+                    "last_error=CASE WHEN ? IS NULL THEN last_error ELSE NULLIF(?, '') END,"
+                    "updated_at=? WHERE room_id=?",
+                    (
+                        int(enabled),
+                        int(realtime_analysis) if realtime_analysis is not None else None,
+                        int(realtime_analysis) if realtime_analysis is not None else None,
+                        last_error,
+                        last_error,
+                        now,
+                        room_id,
+                    ),
+                )
+        return self.room_guard(room_id)
+
+    def set_room_realtime(self, room_id: str, enabled: bool) -> dict | None:
+        if not self.room_guard(room_id):
+            return None
+        with self.db:
+            self.db.execute(
+                "UPDATE room_guards SET realtime_analysis=?,updated_at=? WHERE room_id=?",
+                (int(enabled), utc_now(), room_id),
+            )
+        return self.room_guard(room_id)
+
+    def delete_room_guard(self, room_id: str) -> bool:
+        with self.db:
+            cursor = self.db.execute("DELETE FROM room_guards WHERE room_id=?", (room_id,))
+        return cursor.rowcount > 0
 
     def set_realtime(self, enabled: bool) -> None:
         with self.db:
@@ -258,13 +370,18 @@ class Storage:
             raise ValueError("删除路径超出数据目录。")
         shutil.rmtree(resolved, ignore_errors=True)
 
-    def sessions(self, limit: int = 50, offset: int = 0) -> list[dict]:
+    def sessions(
+        self, limit: int = 50, offset: int = 0, room_id: str | None = None
+    ) -> list[dict]:
+        where = "WHERE s.room_id=?" if room_id is not None else ""
+        params: tuple = (room_id, limit, offset) if room_id is not None else (limit, offset)
         rows = self.db.execute(
             "SELECT s.*, COUNT(g.id) AS segment_count, "
             "COALESCE(SUM(1.0*g.sample_count/g.sample_rate),0) AS duration_seconds "
             "FROM sessions s LEFT JOIN segments g ON g.session_id=s.id AND g.state='ready' "
+            f"{where} "
             "GROUP BY s.id ORDER BY s.started_at DESC LIMIT ? OFFSET ?",
-            (limit, offset),
+            params,
         ).fetchall()
         return [dict(row) for row in rows]
 

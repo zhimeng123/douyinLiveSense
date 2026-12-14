@@ -38,7 +38,10 @@ def test_v0_migration_backup_preserves_recordings_and_guard(settings):
     assert store.guard()["enabled"] == 1 and store.guard()["realtime_analysis"] == 0
     assert store.totals("old") == (1, 30)
     assert store.epoch_closed("epoch")
-    assert store.db.execute("PRAGMA user_version").fetchone()[0] == 2
+    assert store.db.execute("PRAGMA user_version").fetchone()[0] == 3
+    migrated_guards = store.room_guards()
+    assert len(migrated_guards) == 1 and migrated_guards[0]["room_id"] == "123"
+    assert migrated_guards[0]["enabled"] == 1
     backups = list((settings.data_dir / "backups").glob("*.sqlite3"))
     assert len(backups) == 1
     with sqlite3.connect(backups[0]) as db:
@@ -316,3 +319,54 @@ async def test_restart_exports_committed_rows_without_loading_models(settings):
     finally:
         await service.shutdown()
         store.close()
+
+
+def test_room_guards_crud_and_sessions_filter(settings):
+    store = Storage(settings.data_dir)
+    try:
+        assert store.db.execute("PRAGMA user_version").fetchone()[0] == 3
+        first = store.upsert_room_guard("111", enabled=True, realtime_analysis=True, last_error="x")
+        assert first["enabled"] == 1 and first["realtime_analysis"] == 1 and first["last_error"] == "x"
+        second = store.upsert_room_guard("222", enabled=False)
+        assert [g["room_id"] for g in store.room_guards()] == ["111", "222"]
+        # Partial update keeps realtime when None.
+        again = store.upsert_room_guard("111", enabled=False)
+        assert again["realtime_analysis"] == 1 and again["last_error"] == "x"
+        assert store.room_guard("111")["enabled"] == 0
+        assert store.room_guard("missing") is None
+        upd = store.set_room_realtime("222", True)
+        assert upd["realtime_analysis"] == 1
+        assert store.set_room_realtime("missing", True) is None
+        assert store.delete_room_guard("222") is True
+        assert store.delete_room_guard("222") is False
+        store.create_session("111", "l1", "A", "T")
+        store.create_session("333", "l2", "B", "T")
+        assert [s["room_id"] for s in store.sessions(room_id="111")] == ["111"]
+        assert len(store.sessions()) == 2
+    finally:
+        store.close()
+
+
+def test_v2_to_v3_migration_moves_guard_and_backs_up(settings):
+    store = Storage(settings.data_dir)
+    store.set_guard("999", True, "boom")
+    store.set_realtime(True)
+    store.create_session("999", "live", "主播", "标题")
+    with store.db:
+        store.db.execute("DROP TABLE room_guards")
+        store.db.execute("PRAGMA user_version=2")
+    store.close()
+    before = list((settings.data_dir / "backups").glob("*.sqlite3"))
+    migrated = Storage(settings.data_dir)
+    try:
+        assert migrated.db.execute("PRAGMA user_version").fetchone()[0] == 3
+        guards = migrated.room_guards()
+        assert len(guards) == 1 and guards[0]["room_id"] == "999"
+        assert guards[0]["enabled"] == 1 and guards[0]["realtime_analysis"] == 1
+        assert guards[0]["last_error"] == "boom"
+        # Legacy guard table preserved for local recording.
+        assert migrated.guard()["room_id"] == "999"
+        after = list((settings.data_dir / "backups").glob("*.sqlite3"))
+        assert len(after) == len(before) + 1
+    finally:
+        migrated.close()

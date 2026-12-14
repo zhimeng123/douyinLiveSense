@@ -11,24 +11,30 @@ from douyin_live_sense.source import NeedsAttention, RoomInfo, SourceError
 from douyin_live_sense.storage import Storage
 
 
-async def test_start_idempotence_conflict_and_concurrency(settings):
+async def test_start_idempotence_and_concurrent_multi_room(settings):
     store = Storage(settings.data_dir)
     monitor = Monitor(store, settings, FakeSource(), FakeCapture())
     try:
         results = await asyncio.gather(
             monitor.start("123"), monitor.start("123"), monitor.start("456"), return_exceptions=True
         )
+        assert not any(isinstance(r, Exception) for r in results)
         assert results[0]["room_id"] == "123" and results[1]["room_id"] == "123"
-        assert isinstance(results[2], MonitorConflict)
-        task = monitor.task
+        assert {r["room_id"] for r in results} == {"123", "456"}
+        task123 = monitor.rooms["123"].task
         await monitor.start("123")
-        assert monitor.task is task
-        await eventually(lambda: monitor.state == "recording")
-        session_id = monitor.session["id"]
-        await monitor.stop()
-        assert monitor.state == "stopped" and not store.guard()["enabled"]
+        assert monitor.rooms["123"].task is task123
+        await eventually(lambda: monitor.rooms["123"].state == "recording")
+        await eventually(lambda: monitor.rooms["456"].state == "recording")
+        session_id = monitor.rooms["123"].session["id"]
+        await monitor.stop("123")
+        assert monitor.rooms["123"].state == "stopped"
+        assert monitor.rooms["456"].enabled and monitor.rooms["456"].state == "recording"
+        assert store.room_guard("123")["enabled"] == 0
         assert store.session(session_id)["end_reason"] == "stopped"
         assert store.totals(session_id)[1] == 8 / 16000
+        await monitor.stop()
+        assert monitor.rooms["456"].state == "stopped"
     finally:
         await monitor.shutdown()
         store.close()
@@ -261,3 +267,94 @@ async def test_missing_ffmpeg_is_actionable(settings):
         await monitor.start("123")
     assert not monitor.enabled and monitor.task is None
     store.close()
+
+
+async def test_start_many_respects_max_rooms(settings):
+    store = Storage(settings.data_dir)
+    monitor = Monitor(store, replace(settings, max_rooms=2), FakeSource(), FakeCapture())
+    try:
+        result = await monitor.start_many(["111", "222"])
+        assert result["active_count"] == 2 and result["max_rooms"] == 2
+        assert set(result["started_rooms"]) == {"111", "222"}
+        with pytest.raises(MonitorConflict, match="最多同时守卫 2"):
+            await monitor.start("333")
+        # Idempotent restart of an enabled room does not count against the cap.
+        await monitor.start("111")
+    finally:
+        await monitor.stop()
+        store.close()
+
+
+class RoomSelectiveSource(FakeSource):
+    async def resolve(self, room_id):
+        if room_id == "111":
+            raise NeedsAttention("login required for 111")
+        return await super().resolve(room_id)
+
+
+async def test_room_failure_is_isolated(settings):
+    store = Storage(settings.data_dir)
+    monitor = Monitor(store, settings, RoomSelectiveSource(), FakeCapture())
+    try:
+        await monitor.start_many(["111", "222"])
+        await eventually(lambda: monitor.rooms["111"].state == "needs_attention")
+        await eventually(lambda: monitor.rooms["222"].state == "recording")
+        assert not monitor.rooms["111"].enabled
+        assert monitor.rooms["222"].enabled
+        assert store.room_guard("111")["enabled"] == 0
+        assert store.room_guard("222")["enabled"] == 1
+    finally:
+        await monitor.stop()
+        store.close()
+
+
+async def test_local_recording_is_mutually_exclusive_with_rooms(settings):
+    store = Storage(settings.data_dir)
+    monitor = Monitor(store, settings, FakeSource(), FakeCapture())
+    try:
+        await monitor.start_local("microphone")
+        with pytest.raises(MonitorConflict):
+            await monitor.start("123")
+        await monitor.stop_local()
+        await monitor.start("123")
+        with pytest.raises(MonitorConflict):
+            await monitor.start_local("microphone")
+    finally:
+        await monitor.stop()
+        store.close()
+
+
+async def test_restore_keeps_stopped_cards_and_remove_room(settings):
+    store = Storage(settings.data_dir)
+    first = Monitor(store, settings, FakeSource(), FakeCapture())
+    second = None
+    try:
+        await first.start_many(["111", "222"])
+        await eventually(lambda: first.rooms["111"].state == "recording")
+        await first.stop("222")
+        await first.shutdown()
+        second = Monitor(store, settings, FakeSource(), FakeCapture())
+        await second.restore()
+        assert set(second.rooms) == {"111", "222"}
+        await eventually(lambda: second.rooms["111"].state == "recording")
+        assert not second.rooms["222"].enabled
+        with pytest.raises(MonitorConflict):
+            second.remove_room("111")
+        second.remove_room("222")
+        assert "222" not in second.rooms and store.room_guard("222") is None
+        with pytest.raises(KeyError):
+            second.remove_room("222")
+        # Per-room realtime toggle persists independently.
+        second.rooms["111"].realtime_analysis = False
+        updated = second.set_room_realtime("111", True)
+        assert updated["realtime_analysis"] is True
+        assert store.room_guard("111")["realtime_analysis"] == 1
+        with pytest.raises(KeyError):
+            second.set_room_realtime("missing", True)
+        with pytest.raises(KeyError):
+            await second.stop("missing")
+    finally:
+        if second:
+            await second.stop()
+        await first.shutdown()
+        store.close()

@@ -158,6 +158,7 @@ async def test_sdk_printed_diagnostics_are_redacted(caplog):
 def test_parse_rooms_splits_dedupes_and_validates():
     assert parse_rooms("123, 456\n789 123") == ["123", "456", "789"]
     assert parse_rooms("123，456；789;111") == ["123", "456", "789", "111"]
+    assert parse_rooms("123、456") == ["123", "456"]
     assert parse_rooms("https://live.douyin.com/123,456") == ["123", "456"]
     with pytest.raises(ValueError):
         parse_rooms("  \n, ")
@@ -165,25 +166,36 @@ def test_parse_rooms_splits_dedupes_and_validates():
         parse_rooms("123,not-a-room")
 
 
-async def test_concurrent_resolve_diagnostics_do_not_cross(caplog):
-    class PrintingSDK(SDK):
+async def test_concurrent_resolve_diagnostics_do_not_cross(caplog, capsys):
+    class RoomSDK(SDK):
         async def fetch_web_stream_data(self, url):
-            print(f"diag-for-{url.rsplit('/', 1)[-1]}")
-            await asyncio.sleep(0.01)
-            return self.data
+            room_id = url.rsplit("/", 1)[-1]
+            print(f"diag1-{room_id}")
+            await asyncio.sleep(0.02)
+            print(f"diag2-{room_id}")
+            return {"status": 2, "id_str": f"live-{room_id}"}
 
         async def fetch_stream_url(self, data, quality):
-            room = data.get("_room", "123")
-            print(f"stream-for-{room}")
+            print(f"stream-{data['id_str']}")
             await asyncio.sleep(0.01)
             return await super().fetch_stream_url(data, quality)
 
-    source = DouyinSource()
-    source.sdk = PrintingSDK({"status": 2})
-    # Two independent SDKs would be ideal; emulate concurrency with one source
-    # whose data differs per call via room-specific printing above.
-    results = await asyncio.gather(source.resolve("111"), source.resolve("222"))
-    assert [r.room_id for r in results] == ["111", "222"]
-    # Each diagnostic line must appear intact (no interleaving loss) in logs.
-    text = caplog.text
-    assert "diag-for-111" in text and "diag-for-222" in text
+    results = []
+    for room_id in ("111", "222"):
+        source = DouyinSource()
+        source.sdk = RoomSDK({})
+        results.append(source.resolve(room_id))
+    rooms = await asyncio.gather(*results)
+    assert [r.room_id for r in rooms] == ["111", "222"]
+    assert [r.source_live_id for r in rooms] == ["live-111", "live-222"]
+    # Nothing leaked to the real stdout, and each room's diagnostics were
+    # logged as one intact warning containing only its own lines.
+    assert capsys.readouterr().out == ""
+    warnings = [r.getMessage() for r in caplog.records if "StreamGet" in r.getMessage()]
+    assert len(warnings) == 2
+    for room_id in ("111", "222"):
+        own = [w for w in warnings if f"diag1-{room_id}" in w]
+        assert len(own) == 1
+        assert f"diag2-{room_id}" in own[0] and f"stream-live-{room_id}" in own[0]
+        other = "222" if room_id == "111" else "111"
+        assert f"diag1-{other}" not in own[0]

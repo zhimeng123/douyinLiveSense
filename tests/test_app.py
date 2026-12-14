@@ -173,7 +173,7 @@ def test_multi_room_api_lifecycle(settings, auth):
         stopped = client.post("/api/monitor/stop", json={"room": "111"})
         assert stopped.status_code == 200
         assert monitor.rooms["111"].state == "stopped" and monitor.rooms["222"].enabled
-        assert client.post("/api/monitor/stop", json={"room": "missing"}).status_code in (400, 404)
+        assert client.post("/api/monitor/stop", json={"room": "missing"}).status_code == 404
         assert client.delete("/api/monitor/rooms/222").status_code == 409
         assert client.delete("/api/monitor/rooms/111").status_code == 200
         assert "111" not in {r["room_id"] for r in client.get("/api/monitor").json()["rooms"]}
@@ -189,4 +189,49 @@ def test_multi_room_api_lifecycle(settings, auth):
         # Stop all.
         assert client.post("/api/monitor/stop").status_code == 200
         assert client.get("/api/monitor").json()["active_count"] == 0
+    store.close()
+
+
+def test_api_max_rooms_and_local_conflict(settings, auth):
+    from dataclasses import replace as _replace
+
+    store = Storage(settings.data_dir)
+    monitor = Monitor(store, _replace(settings, max_rooms=1), FakeSource(), FakeCapture())
+    app = create_app(settings, monitor, auth=auth)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        login(client)
+        assert client.post("/api/monitor/start", json={"room": "111"}).status_code == 200
+        assert client.post("/api/monitor/start", json={"room": "222"}).status_code == 409
+        assert client.post("/api/monitor/stop").status_code == 200
+    store.close()
+
+
+def test_api_room_realtime_success_and_stop_finalization(settings, auth):
+    from douyin_live_sense.preferences import Preferences
+
+    store = Storage(settings.data_dir)
+    prefs = Preferences(settings.data_dir / "preferences.json", settings.segment_seconds)
+    prefs.update(mode="models")
+    monitor = Monitor(store, settings, FakeSource(), FakeCapture())
+    app = create_app(settings, monitor, auth=auth, preferences=prefs)
+    with TestClient(app, base_url="http://127.0.0.1") as client:
+        login(client)
+        started = client.post(
+            "/api/monitor/start", json={"room": "111", "realtime_analysis": True}
+        )
+        assert started.status_code == 200, started.text
+        deadline = time.monotonic() + 2
+        while time.monotonic() < deadline and not monitor.rooms["111"].session:
+            time.sleep(0.005)
+        assert monitor.rooms["111"].session
+        session_id = monitor.rooms["111"].session["id"]
+        # Successful per-room realtime toggle.
+        toggled = client.put("/api/monitor/rooms/111/realtime", json={"enabled": False})
+        assert toggled.status_code == 200, toggled.text
+        assert toggled.json()["realtime_analysis"] is False
+        retoggled = client.put("/api/monitor/rooms/111/realtime", json={"enabled": True})
+        assert retoggled.status_code == 200
+        # Stopping the single realtime room finalizes analysis for its session.
+        assert client.post("/api/monitor/stop", json={"room": "111"}).status_code == 200
+        assert app.state.analysis.storage.latest(session_id) is not None
     store.close()

@@ -164,6 +164,8 @@ class AnalysisService:
 
     async def set_realtime(self, enabled: bool, room_id: str | None = None) -> dict:
         async with self.monitor.lock:
+            if room_id is not None and room_id not in self.monitor.rooms:
+                raise KeyError(room_id)
             if not self.monitor.enabled:
                 raise MonitorConflict("请先开启监听或本机录音，再切换实时分析。")
             if room_id is not None:

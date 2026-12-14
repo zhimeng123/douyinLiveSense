@@ -419,7 +419,7 @@ function renderMonitor(data) {
     $("start").disabled = true;
     $("stop").disabled = true;
     $("room").disabled = true;
-    if (data.rooms?.length) renderRoomList(data);
+    if (Array.isArray(data.rooms)) renderRoomList(data);
     updateBadge();
     notice(data.last_error || state.actionError);
     return;
@@ -438,7 +438,7 @@ function renderMonitor(data) {
   $("stop").disabled = state.busy || !data.enabled;
   $("room").disabled = state.busy;
   $("room-quota").textContent = `运行中 ${data.active_count ?? 0} / ${data.max_rooms ?? 10}`;
-  if (data.rooms?.length) renderRoomList(data);
+  if (Array.isArray(data.rooms)) renderRoomList(data);
   updateBadge();
   notice(data.last_error || state.actionError);
 }
@@ -458,6 +458,7 @@ function createRoomCard(roomId) {
   const head = node("div", undefined, "room-card-head");
   head.append(dot, heading, number, badge);
   const liveTitle = node("p", "", "room-live-title subtle");
+  const retry = node("p", "", "room-retry subtle");
   const error = node("p", "", "archive-error");
   error.hidden = true;
   const metrics = node("div", undefined, "room-metrics");
@@ -486,9 +487,9 @@ function createRoomCard(roomId) {
   realtimeLabel.append(realtimeInput, track, node("span", "实时分析", "switch-label"));
   const analyse = button("补齐未分析切片", () => analyseRoom(roomId), "secondary");
   actions.append(toggle, remove, realtimeLabel, analyse);
-  root.append(head, liveTitle, error, metrics, actions);
+  root.append(head, liveTitle, retry, error, metrics, actions);
   return {
-    root, dot, heading, number, badge, liveTitle, error,
+    root, dot, heading, number, badge, liveTitle, retry, error,
     durationEl, countEl, lastEl, toggle, remove, realtimeInput, analyse, roomId,
   };
 }
@@ -528,6 +529,8 @@ function updateRoomCard(card, room, data) {
   card.badge.textContent = labels[room.state] || room.state;
   card.badge.className = `badge ${room.state}`;
   card.liveTitle.textContent = room.title || (room.state === "waiting" ? "直播间尚未开播，守卫会持续等待。" : "");
+  card.retry.textContent = room.retry_in_seconds !== null && room.retry_in_seconds !== undefined ? `${Math.ceil(room.retry_in_seconds)} 秒后检查` : "";
+  card.retry.hidden = !card.retry.textContent;
   card.error.textContent = room.last_error || "";
   card.error.hidden = !room.last_error;
   card.durationEl.textContent = duration(room.captured_seconds);

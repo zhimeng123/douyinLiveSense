@@ -47,7 +47,7 @@ def normalize_room(value: str) -> str:
 
 
 def parse_rooms(value: str) -> list[str]:
-    parts = [p for p in re.split(r"[\s,，；;]+", value.strip()) if p]
+    parts = [p for p in re.split(r"[\s,，、；;]+", value.strip()) if p]
     rooms: list[str] = []
     seen: set[str] = set()
     for part in parts:

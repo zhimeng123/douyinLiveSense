@@ -420,3 +420,14 @@ async def test_sync_live_tracks_multiple_realtime_rooms(settings):
         await monitor.stop()
         await service.shutdown()
         store.close()
+
+
+async def test_set_realtime_missing_room_raises_keyerror_when_idle(settings):
+    store = Storage(settings.data_dir)
+    monitor = Monitor(store, settings, FakeSource(), FakeCapture())
+    service = AnalysisService(
+        monitor, settings, FixtureWorker(settings.data_dir), lambda: {"ready": True, "reason": ""}
+    )
+    with pytest.raises(KeyError):
+        await service.set_realtime(True, room_id="missing")
+    store.close()

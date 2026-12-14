@@ -358,3 +358,32 @@ async def test_restore_keeps_stopped_cards_and_remove_room(settings):
             await second.stop()
         await first.shutdown()
         store.close()
+
+
+async def test_remove_during_stop_does_not_resurrect(settings):
+    store = Storage(settings.data_dir)
+    monitor = Monitor(store, settings, FakeSource(), FakeCapture())
+    try:
+        await monitor.start("111")
+        await eventually(lambda: monitor.rooms["111"].state == "recording")
+        room = monitor.rooms["111"]
+        original_cancel = room.cancel_task
+        started = asyncio.Event()
+        release = asyncio.Event()
+
+        async def slow_cancel():
+            started.set()
+            await release.wait()
+            await original_cancel()
+
+        room.cancel_task = slow_cancel
+        stop_task = asyncio.create_task(monitor.stop("111"))
+        await eventually(lambda: started.is_set())
+        monitor.remove_room("111")
+        release.set()
+        await stop_task
+        assert "111" not in monitor.rooms
+        assert store.room_guard("111") is None
+    finally:
+        await monitor.stop()
+        store.close()

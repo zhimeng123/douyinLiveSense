@@ -54,6 +54,9 @@ class RoomGuard:
         return self.monitor.settings
 
     def persist(self) -> None:
+        # A room removed while a stop is in flight must not resurrect its row.
+        if self.monitor.rooms.get(self.room_id) is not self:
+            return
         self.store.upsert_room_guard(
             self.room_id,
             enabled=self.enabled,

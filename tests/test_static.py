@@ -552,3 +552,9 @@ def test_multi_room_frontend_structure():
     # analysis-bar ids preserved
     for element in ("realtime", "realtime-hint", "analyse-current", "analysis-progress"):
         assert f'id="{element}"' in html
+
+
+def test_room_cards_render_when_list_becomes_empty_and_show_retry():
+    js = (STATIC / "app.js").read_text()
+    assert "Array.isArray(data.rooms)" in js
+    assert "room.retry_in_seconds" in js

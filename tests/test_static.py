@@ -155,16 +155,18 @@ class _IdParentParser(HTMLParser):
 
 def test_audio_time_labels_say_they_are_a_moment():
     html = (STATIC / "index.html").read_text()
-    assert html.count("最近音频到达时刻") == 2
+    js = (STATIC / "app.js").read_text()
+    assert html.count("最近音频到达时刻") == 1
+    assert "最近音频到达时刻" in js
     assert "最近收到音频" not in html
 
 
 def test_audio_time_fields_render_beijing_suffix():
     js = (STATIC / "app.js").read_text()
     assert 'node("small", "北京时间")' in js
-    for element in ["last-audio", "local-last"]:
-        assert f'audioTime("{element}"' in js
-        assert f'$("{element}").textContent' not in js
+    assert 'audioTime(card.lastEl' in js
+    assert 'audioTime("local-last"' in js
+    assert '$("local-last").textContent' not in js
 
 
 def test_audio_time_helper_only_suffixes_real_times():
@@ -541,10 +543,17 @@ def test_delete_session_uses_inline_confirmation():
 def test_multi_room_frontend_structure():
     html = (STATIC / "index.html").read_text()
     js = (STATIC / "app.js").read_text()
+    parser = _IdParentParser()
+    parser.feed(html)
     assert "<textarea" in html and 'id="room"' in html
     assert 'id="room-list"' in html
     assert 'id="room-quota"' in html
+    assert 'id="douyin-local-hint"' in html
     assert 'id="sessions-room-filter"' in html
+    # 多房间守卫面板不再保留单房间的旧 summary/metrics 占位块。
+    for legacy_id in ("anchor", "live-title", "duration", "segment-count", "last-audio"):
+        assert legacy_id not in parser.descendants["panel-douyin"]
+    assert "history-controls" in html and "history-filter" in html
     assert "全部停止" in html
     assert "roomCards" in js
     assert "/api/monitor/rooms/" in js

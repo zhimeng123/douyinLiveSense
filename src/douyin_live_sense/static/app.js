@@ -12,7 +12,7 @@ const state = {
   sessionsOffset: 0, queueOffset: 0, busy: false, connected: false,
   refreshRunning: false, tick: 0, actionError: null, monitor: null,
   monitorEnabled: false, analysisBusy: false, sessions: new Map(),
-  roomCards: new Map(), sessionsRoomFilter: "",
+  roomCards: new Map(), sessionsRoomFilter: "", knownRooms: new Map(), roomListEmpty: null,
   visibleSessions: new Set(), pinnedSession: null, route: "home",
   removedSessions: new Set(),
   homeTab: "douyin", lastMode: undefined,
@@ -32,7 +32,7 @@ function clock(value) { return value ? timeFormat.format(new Date(value)) : "—
 function stamp(value) { return value ? `${dateFormat.format(new Date(value))} ${clock(value)}` : "—"; }
 // 时刻与时长都显示成 HH:MM:SS，加时区后缀避免被读成时长。
 function audioTime(id, value) {
-  const target = $(id);
+  const target = typeof id === "string" ? $(id) : id;
   target.replaceChildren(document.createTextNode(clock(value)));
   if (value) target.append(node("small", "北京时间"));
   target.title = stamp(value);
@@ -412,10 +412,11 @@ function renderMonitor(data) {
   $("segment-rule").textContent = `按采样保存 ${secondsLabel(data.segment_seconds)} 秒 WAV · 停止或断线保留尾段`;
   if (data.enabled) $("realtime").checked = data.realtime_analysis;
   else if (wasEnabled) $("realtime").checked = false;
+  $("save-path").textContent = data.data_dir || "";
+  $("save-path").title = data.data_dir || "";
+  $("room-quota").textContent = `运行中 ${data.active_count ?? 0} / ${data.max_rooms ?? 10}`;
+  $("douyin-local-hint").hidden = data.mode !== "local";
   if (data.mode === "local") {
-    $("connection-dot").className = "connection-dot waiting";
-    $("anchor").textContent = "本机录音进行中";
-    $("live-title").textContent = "请在本机录音卡片停止后，再开启直播间守卫。";
     $("start").disabled = true;
     $("stop").disabled = true;
     $("room").disabled = true;
@@ -424,20 +425,9 @@ function renderMonitor(data) {
     notice(data.last_error || state.actionError);
     return;
   }
-  $("connection-dot").className = `connection-dot ${data.state}`;
-
-  $("anchor").textContent = data.anchor_name || (data.enabled ? "正在获取直播间信息" : "准备开始监听");
-  $("live-title").textContent = data.title || (data.state === "waiting" ? "直播间尚未开播，守卫会持续等待。" : "输入直播间，开启后可关闭此网页；本机服务需要保持运行。");
-  $("duration").textContent = duration(data.captured_seconds);
-  $("segment-count").replaceChildren(document.createTextNode(`${data.segment_count} `), node("small", "段"));
-  audioTime("last-audio", data.last_audio_at);
-  $("retry").textContent = data.retry_in_seconds !== null ? `${Math.ceil(data.retry_in_seconds)} 秒后检查` : "";
-  $("save-path").textContent = data.data_dir;
-  $("save-path").title = data.data_dir;
   $("start").disabled = state.busy;
   $("stop").disabled = state.busy || !data.enabled;
   $("room").disabled = state.busy;
-  $("room-quota").textContent = `运行中 ${data.active_count ?? 0} / ${data.max_rooms ?? 10}`;
   if (Array.isArray(data.rooms)) renderRoomList(data);
   updateBadge();
   notice(data.last_error || state.actionError);
@@ -535,8 +525,7 @@ function updateRoomCard(card, room, data) {
   card.error.hidden = !room.last_error;
   card.durationEl.textContent = duration(room.captured_seconds);
   card.countEl.textContent = `${room.segment_count} 段`;
-  card.lastEl.textContent = room.last_audio_at ? `${clock(room.last_audio_at)} 北京时间` : "—";
-  card.lastEl.title = stamp(room.last_audio_at);
+  audioTime(card.lastEl, room.last_audio_at);
   card.toggle.textContent = room.enabled ? "停止" : "开启";
   card.toggle.disabled = state.busy || (!room.enabled && localActive);
   card.remove.disabled = state.busy || room.enabled;
@@ -547,6 +536,12 @@ function updateRoomCard(card, room, data) {
 function renderRoomList(data) {
   state.roomCards ??= new Map();
   const rooms = data.rooms || [];
+  if (!rooms.length) {
+    state.roomCards.clear();
+    state.roomListEmpty ??= node("p", "暂无守卫直播间；在上方输入直播间 ID 或链接即可开始。", "empty");
+    reconcile($("room-list"), [state.roomListEmpty]);
+    return;
+  }
   const cards = [];
   for (const room of rooms) {
     let card = state.roomCards.get(room.room_id);
@@ -728,25 +723,30 @@ function renderSessionList() {
 function syncSessionRoomOptions(sessions) {
   const select = $("sessions-room-filter");
   if (!select) return;
-  const known = new Map();
+  state.knownRooms ??= new Map();
   for (const session of sessions) {
     if (session.room_id && session.room_id !== "local") {
-      known.set(session.room_id, session.anchor_name || `直播间 ${session.room_id}`);
+      state.knownRooms.set(session.room_id, session.anchor_name || `直播间 ${session.room_id}`);
     }
   }
   for (const room of state.monitor?.rooms || []) {
-    known.set(room.room_id, room.anchor_name || `直播间 ${room.room_id}`);
+    state.knownRooms.set(room.room_id, room.anchor_name || `直播间 ${room.room_id}`);
   }
-  const current = select.value || state.sessionsRoomFilter || "";
-  const options = [node("option", "全部直播间")];
-  options[0].value = "";
-  for (const [roomId, name] of known) {
-    const option = node("option", `${name} · ${roomId}`);
-    option.value = roomId;
-    options.push(option);
+  const entries = [...state.knownRooms.entries()];
+  const signature = JSON.stringify(entries);
+  const current = state.sessionsRoomFilter || "";
+  if (select.dataset.signature !== signature) {
+    select.dataset.signature = signature;
+    const options = [node("option", "全部直播间")];
+    options[0].value = "";
+    for (const [roomId, name] of entries) {
+      const option = node("option", `${name} · ${roomId}`);
+      option.value = roomId;
+      options.push(option);
+    }
+    select.replaceChildren(...options);
   }
-  select.replaceChildren(...options);
-  select.value = [...known.keys()].includes(current) ? current : "";
+  select.value = state.knownRooms.has(current) ? current : "";
 }
 async function loadSessions() {
   const filter = state.sessionsRoomFilter ? `&room_id=${encodeURIComponent(state.sessionsRoomFilter)}` : "";

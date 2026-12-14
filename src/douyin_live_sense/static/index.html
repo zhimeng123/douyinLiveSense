@@ -76,29 +76,9 @@
           <p id="room-quota" class="subtle">运行中 0 / 10</p>
         </form>
         <div id="notice" class="notice" role="alert" hidden></div>
-        <div class="live-summary">
-          <span id="connection-dot" class="connection-dot"></span>
-          <div>
-            <strong id="anchor">准备开始监听</strong>
-            <p id="live-title">
-              输入直播间，开启后可关闭此网页；本机服务需要保持运行。
-            </p>
-          </div>
-          <span id="retry" class="retry"></span>
-        </div>
-        <div class="metrics">
-          <div>
-            <span>当前场次采集时长</span><strong id="duration">00:00:00</strong>
-          </div>
-          <div>
-            <span>已保存音频段</span
-            ><strong id="segment-count">0 <small>段</small></strong>
-          </div>
-          <div>
-            <span>最近音频到达时刻</span
-            ><strong id="last-audio" class="time-value">—</strong>
-          </div>
-        </div>
+        <p id="douyin-local-hint" class="room-local-hint" role="status" hidden>
+          本机录音进行中，请先在“本机录音”标签停止后，再开启或调整直播间守卫。
+        </p>
         <div id="room-list" class="room-list" aria-label="直播间守卫列表"></div>
         </div>
         <div id="panel-local" class="mode-panel" role="tabpanel" aria-labelledby="tab-local" hidden>
@@ -158,12 +138,15 @@
       <section class="history-section" aria-labelledby="history-heading">
         <div class="section-heading">
           <div><div class="eyebrow">LOCAL ARCHIVE</div><h2 id="history-heading">音频档案</h2></div>
-          <label class="subtle" for="sessions-room-filter">直播间
-            <select id="sessions-room-filter">
-              <option value="">全部直播间</option>
-            </select>
-          </label>
-          <span class="subtle">北京时间 · 音频接收时间</span>
+          <div class="history-controls">
+            <label class="history-filter" for="sessions-room-filter">
+              <span>直播间</span>
+              <select id="sessions-room-filter">
+                <option value="">全部直播间</option>
+              </select>
+            </label>
+            <span class="subtle history-timezone">北京时间 · 音频接收时间</span>
+          </div>
         </div>
         <div id="sessions" class="archive-list"><p class="empty">暂无采集记录</p></div>
         <div class="pagination">

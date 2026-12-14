@@ -74,10 +74,11 @@ def test_delete_removes_session(settings):
 
 def test_delete_blocks_any_active_room_session(settings):
     store, monitor = make(settings)
-    monitor.upsert_room_guard("111", enabled=True) if hasattr(monitor, "upsert_room_guard") else None
     from douyin_live_sense.monitor import RoomGuard
-    room1 = RoomGuard(monitor, "111"); room1.enabled = True
-    room2 = RoomGuard(monitor, "222"); room2.enabled = True
+    room1 = RoomGuard(monitor, "111")
+    room1.enabled = True
+    room2 = RoomGuard(monitor, "222")
+    room2.enabled = True
     monitor.rooms = {"111": room1, "222": room2}
     s1 = store.create_session("111", "l1", "A", "T")
     s2 = store.create_session("222", "l2", "B", "T")

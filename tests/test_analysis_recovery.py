@@ -326,8 +326,9 @@ def test_room_guards_crud_and_sessions_filter(settings):
     try:
         assert store.db.execute("PRAGMA user_version").fetchone()[0] == 3
         first = store.upsert_room_guard("111", enabled=True, realtime_analysis=True, last_error="x")
-        assert first["enabled"] == 1 and first["realtime_analysis"] == 1 and first["last_error"] == "x"
-        second = store.upsert_room_guard("222", enabled=False)
+        assert first["enabled"] == 1 and first["realtime_analysis"] == 1
+        assert first["last_error"] == "x"
+        store.upsert_room_guard("222", enabled=False)
         assert [g["room_id"] for g in store.room_guards()] == ["111", "222"]
         # Partial update keeps realtime when None.
         again = store.upsert_room_guard("111", enabled=False)

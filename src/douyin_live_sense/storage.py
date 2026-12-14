@@ -79,7 +79,6 @@ class Storage:
             raise RuntimeError("数据库版本比当前程序新，请使用对应版本程序。")
         if version == 3:
             return
-        original_version = version
         if version == 2:
             if self.db.execute("SELECT 1 FROM sessions LIMIT 1").fetchone():
                 self._make_backup(f"before-rooms-v{version}")
@@ -181,7 +180,8 @@ class Storage:
                 realtime = guard["realtime_analysis"] if "realtime_analysis" in columns else 0
                 self.db.execute(
                     "INSERT OR IGNORE INTO room_guards"
-                    "(room_id,enabled,realtime_analysis,last_error,sort_order,created_at,updated_at) "
+                    "(room_id,enabled,realtime_analysis,last_error,sort_order,"
+                    "created_at,updated_at) "
                     "VALUES (?,?,?,?,0,?,?)",
                     (guard["room_id"], guard["enabled"], realtime, guard["last_error"], now, now),
                 )

@@ -367,7 +367,8 @@ async def test_round_robin_dispatch_interleaves_sessions(analysis_settings):
     sessions = []
     for room_id in ("111", "222", "333"):
         session = store.create_session(room_id, "live", "主播", "标题")
-        _, _, writer, _ = recording(settings, [(1, 16_000 * 4), (1, 16_000 * 4), (1, 16_000 * 4)], store=store, session=session)
+        values = [(1, 16_000 * 4)] * 3
+        recording(settings, values, store=store, session=session)
         sessions.append(session)
     monitor = Monitor(store, settings, FakeSource(), FakeCapture())
     worker = FixtureWorker(settings.data_dir)
@@ -382,7 +383,11 @@ async def test_round_robin_dispatch_interleaves_sessions(analysis_settings):
     try:
         runs = [service.storage.request(s["id"], pipeline_config(settings)) for s in sessions]
         await service.start()
-        await eventually(lambda: all(service.storage.run(r["id"])["processed_sequence"] >= 3 for r in runs))
+        await eventually(
+            lambda: all(
+                service.storage.run(r["id"])["processed_sequence"] >= 3 for r in runs
+            )
+        )
         expected_sessions = [s["id"] for s in sessions]
         first_six = order[:6]
         assert first_six == [(sid, seq) for seq in (1, 2) for sid in expected_sessions]
@@ -406,7 +411,10 @@ async def test_sync_live_tracks_multiple_realtime_rooms(settings):
             assert service.storage.latest(sid) is not None
         # Turning one room off finalizes only that session via sync_live.
         await service.set_realtime(False, room_id="111")
-        assert "111" not in {monitor.rooms[r].session["id"] for r in ("111",) if monitor.rooms[r].session}
+        room111 = monitor.rooms["111"]
+        assert room111.realtime_analysis is False
+        assert room111.session["id"] not in monitor.live_realtime_session_ids()
+        assert monitor.rooms["222"].session["id"] in monitor.live_realtime_session_ids()
         assert monitor.rooms["222"].realtime_analysis is True
     finally:
         await monitor.stop()

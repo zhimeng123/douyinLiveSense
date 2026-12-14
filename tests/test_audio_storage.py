@@ -244,8 +244,10 @@ async def test_concurrent_captures_keep_distinct_processes(settings, tmp_path):
     session2 = store.create_session("456", "lib", "b", "t2")
     writer2 = SegmentWriter(store, settings, session2["id"])
     capture = FFmpegCapture(replace(settings, ffmpeg=str(fake)))
-    t1 = asyncio.create_task(capture.run(RoomInfo("123", True, stream_url="https://f.test"), writer1, lambda _: None))
-    t2 = asyncio.create_task(capture.run(RoomInfo("456", True, stream_url="https://f.test"), writer2, lambda _: None))
+    info1 = RoomInfo("123", True, stream_url="https://f.test")
+    info2 = RoomInfo("456", True, stream_url="https://f.test")
+    t1 = asyncio.create_task(capture.run(info1, writer1, lambda _: None))
+    t2 = asyncio.create_task(capture.run(info2, writer2, lambda _: None))
     try:
         await eventually(lambda: len(getattr(capture, "_processes", [])) == 2)
         pids = {p.pid for p in capture._processes}
@@ -262,6 +264,7 @@ async def test_concurrent_captures_keep_distinct_processes(settings, tmp_path):
             if not t.done():
                 t.cancel()
         await asyncio.gather(t1, t2, return_exceptions=True)
-        writer1.close(); writer2.close()
+        writer1.close()
+        writer2.close()
     assert len(capture._processes) == 0 and capture.process is None
     store.close()

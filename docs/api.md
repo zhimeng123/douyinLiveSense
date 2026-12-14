@@ -18,14 +18,16 @@
 
 | 接口 | 用途 |
 | --- | --- |
-| `GET /api/monitor` | 守卫状态、主播、场次、采集时长、最近音频时刻、最近错误、数据目录 |
-| `POST /api/monitor/start` | 开始守卫；`{"room":"123456789","realtime_analysis":false}` |
-| `POST /api/monitor/stop` | 停止并保存尾段 |
+| `GET /api/monitor` | 聚合守卫状态与全部房间卡片（见下） |
+| `POST /api/monitor/start` | 开始守卫（可批量）；`{"room":"123456789","realtime_analysis":false}` 或 `{"rooms":["111","222"]}` |
+| `POST /api/monitor/stop` | 停止全部守卫并保存尾段；传 `{"room":"123"}` 只停该房间 |
+| `DELETE /api/monitor/rooms/{room_id}` | 移除已停止的房间卡片；运行中返回 409，不存在返回 404 |
+| `PUT /api/monitor/rooms/{room_id}/realtime` | 切换该房间的实时分析开关；`{"enabled":true}`，识别方式非纯本地模型时返回 409，不存在返回 404 |
 | `WS /api/local/audio` | 本机录音；`?source=system\|microphone&realtime=true` |
 
-`GET /api/monitor` 的关键字段：`state`（`stopped`、`checking`、`waiting`、`recording`、`reconnecting`、`needs_attention`）、`enabled`、`mode`（`douyin` / `local`）、`realtime_analysis`、`segment_count`、`captured_seconds`、`retry_in_seconds`、`last_error`。
+`GET /api/monitor` 的关键字段：`state`（`stopped`、`checking`、`waiting`、`recording`、`reconnecting`、`needs_attention`）、`enabled`、`mode`（`douyin` / `local`）、`realtime_analysis`、`segment_count`、`captured_seconds`、`retry_in_seconds`、`last_error`；多房间字段为 `rooms`（每间含 `room_id`、`enabled`、`state`、`realtime_analysis`、`anchor_name`、`title`、`session_id`、`last_error`、`segment_count`、`captured_seconds`、`last_audio_at`、`retry_in_seconds`）、`active_count`（运行中房间数）、`max_rooms`、`realtime_count`（运行中且开启实时分析的房间数）。顶层状态字段对应第一个运行中房间（本机模式为本机录音），兼容单房间调用方。
 
-`POST /api/monitor/start` 的 `room` 接受房间号、`live.douyin.com` 链接或 `live_web_rid` 链接。同一房间重复启动返回当前任务；启动另一房间返回 409；非法输入或需要处理返回 400。开启实时分析前必须先把识别方式设为“纯本地模型识别”，否则返回 409。
+`POST /api/monitor/start` 的 `room` 接受房间号、`live.douyin.com` 链接或 `live_web_rid` 链接，多个值可用逗号、空格或换行分隔，`rooms` 数组同理；响应附带 `started_rooms`。同一房间重复启动幂等（不新建任务、不覆盖其实时开关）；空输入返回 422，非法输入返回 400，与本机录音冲突或超过 `DLS_MAX_ROOMS` 上限返回 409。开启实时分析前必须先把识别方式设为“纯本地模型识别”，否则返回 409。停止时若停掉的房间开启过实时分析，会自动对该场次做最后的分析请求与同步。
 
 本机录音通过 WebSocket 传输：连接即开始，浏览器推送 16 kHz 小端 PCM 二进制帧，断开即结束。首条消息为 `{"session_id":"...","source":"microphone"}`，出错时发送 `{"error":"..."}` 后关闭。20 秒没有音频会自动结束。与直播间守卫互斥。
 
@@ -33,7 +35,7 @@
 
 | 接口 | 用途 |
 | --- | --- |
-| `GET /api/sessions` | 场次列表，含切片数与时长；`limit` 最大 100 |
+| `GET /api/sessions` | 场次列表，含切片数与时长；`limit` 最大 100；`room_id` 按直播间过滤 |
 | `GET /api/sessions/{id}` | 场次详情 |
 | `GET /api/sessions/{id}/segments` | 已完成切片列表；`around=<sequence>` 定位到指定切片所在页 |
 | `GET /api/sessions/{id}/events` | 采集事件与缺口 |
@@ -66,7 +68,7 @@
 | --- | --- |
 | `GET /api/analysis/status` | 模型就绪、工作进程状态、当前 run、排队数量 |
 | `GET /api/analysis/queue` | 当前任务、排队概览；`limit`、`offset` |
-| `PUT /api/analysis/realtime` | 守卫运行时切换实时分析；`{"enabled":true}` |
+| `PUT /api/analysis/realtime` | 守卫运行时切换实时分析；`{"enabled":true}` 可带 `room` 只切换该房间，不带时本机录音切本机开关、抖音模式批量切换所有运行中房间 |
 | `GET /api/analysis/requests` | 含完成记录的分析请求进度列表 |
 | `GET /api/analysis/requests/{run_id}/segments` | 请求内的切片状态 |
 | `POST /api/sessions/{id}/analysis` | 请求整场分析；`{"retry":true}` 重试未完成内容 |

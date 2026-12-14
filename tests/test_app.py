@@ -167,7 +167,8 @@ def test_multi_room_api_lifecycle(settings, auth):
             time.sleep(0.005)
         assert monitor.rooms["111"].session and monitor.rooms["222"].session
         # Deleting any active room session is blocked.
-        assert client.delete(f"/api/sessions/{monitor.rooms['222'].session['id']}").status_code == 409
+        sid222 = monitor.rooms["222"].session["id"]
+        assert client.delete(f"/api/sessions/{sid222}").status_code == 409
         # Stop only 111; others keep running and its card is retained.
         stopped = client.post("/api/monitor/stop", json={"room": "111"})
         assert stopped.status_code == 200
@@ -178,8 +179,10 @@ def test_multi_room_api_lifecycle(settings, auth):
         assert "111" not in {r["room_id"] for r in client.get("/api/monitor").json()["rooms"]}
         assert client.delete("/api/monitor/rooms/111").status_code == 404
         # Per-room realtime toggle requires local-model mode preference.
-        assert client.put("/api/monitor/rooms/222/realtime", json={"enabled": True}).status_code == 409
-        assert client.put("/api/monitor/rooms/nope/realtime", json={"enabled": True}).status_code == 404
+        put222 = client.put("/api/monitor/rooms/222/realtime", json={"enabled": True})
+        assert put222.status_code == 409
+        put_nope = client.put("/api/monitor/rooms/nope/realtime", json={"enabled": True})
+        assert put_nope.status_code == 404
         # Sessions filter by room_id.
         filtered = client.get("/api/sessions?room_id=222").json()
         assert filtered and all(s["room_id"] == "222" for s in filtered)

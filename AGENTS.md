@@ -1,6 +1,6 @@
 # AGENTS.md · douyinLiveSense / ValuSense
 
-本机单房间抖音直播录音 + 可选本地普通话转写。界面名 ValuSense，包名/命令为 `douyin-live-sense`。README 是入口页，详细行为在 `docs/`；改行为时同步更新对应文档。
+本机多房间抖音直播录音（RoomGuard+Monitor协调，默认上限10，`DLS_MAX_ROOMS`）+ 可选本地普通话转写。界面名 ValuSense，包名/命令为 `douyin-live-sense`。README 是入口页，详细行为在 `docs/`；改行为时同步更新对应文档。
 
 ## 入口与工具链
 

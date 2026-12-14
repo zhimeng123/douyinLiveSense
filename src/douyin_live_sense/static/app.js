@@ -723,14 +723,15 @@ function renderSessionList() {
 function syncSessionRoomOptions(sessions) {
   const select = $("sessions-room-filter");
   if (!select) return;
-  state.knownRooms ??= new Map();
+  // 筛选选项只来自已落库的场次，不跟当前守卫卡片走：从未录过或档案已删光的
+  // 房间不会出现在下拉里。筛选生效时保留现有选项，避免被过滤后的单页数据
+  // 把下拉塌缩成只剩当前房间。
+  if (state.sessionsRoomFilter) return;
+  state.knownRooms = new Map();
   for (const session of sessions) {
     if (session.room_id && session.room_id !== "local") {
       state.knownRooms.set(session.room_id, session.anchor_name || `直播间 ${session.room_id}`);
     }
-  }
-  for (const room of state.monitor?.rooms || []) {
-    state.knownRooms.set(room.room_id, room.anchor_name || `直播间 ${room.room_id}`);
   }
   const entries = [...state.knownRooms.entries()];
   const signature = JSON.stringify(entries);

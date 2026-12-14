@@ -567,3 +567,15 @@ def test_room_cards_render_when_list_becomes_empty_and_show_retry():
     js = (STATIC / "app.js").read_text()
     assert "Array.isArray(data.rooms)" in js
     assert "room.retry_in_seconds" in js
+
+
+def test_sessions_room_filter_options_come_from_saved_sessions_only():
+    js = (STATIC / "app.js").read_text()
+    src = js[js.index("function syncSessionRoomOptions"):js.index("async function loadSessions")]
+    # Options must reflect persisted archive sessions, not live guard cards:
+    # a stopped/never-recorded room must not appear as a filter choice.
+    assert "state.monitor" not in src
+    assert "monitor?.rooms" not in src
+    # While a filter is active the option list is kept intact instead of
+    # collapsing to the single filtered room.
+    assert "sessionsRoomFilter" in src

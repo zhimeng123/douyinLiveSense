@@ -121,7 +121,11 @@ class SegmentWriter:
 class FFmpegCapture:
     def __init__(self, settings: Settings):
         self.settings = settings
-        self.process: asyncio.subprocess.Process | None = None
+        self._processes: set[asyncio.subprocess.Process] = set()
+
+    @property
+    def process(self) -> asyncio.subprocess.Process | None:
+        return next(iter(self._processes), None)
 
     async def run(self, room: RoomInfo, writer: SegmentWriter, on_audio) -> None:
         args = [
@@ -151,10 +155,10 @@ class FFmpegCapture:
             "s16le",
             "pipe:1",
         ]
-        self.process = await asyncio.create_subprocess_exec(
+        process = await asyncio.create_subprocess_exec(
             *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
         )
-        process = self.process
+        self._processes.add(process)
         diagnostics: deque[str] = deque(maxlen=30)
 
         async def drain_stderr():
@@ -209,7 +213,7 @@ class FFmpegCapture:
                     await process.wait()
             await discard
             await drain
-            self.process = None
+            self._processes.discard(process)
 
 
 def reauthentication_required(message: str) -> bool:

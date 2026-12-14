@@ -233,3 +233,35 @@ async def test_cancellation_reaps_ffmpeg(settings, tmp_path):
     with pytest.raises(ProcessLookupError):
         os.kill(pid, 0)
     store.close()
+
+
+async def test_concurrent_captures_keep_distinct_processes(settings, tmp_path):
+    fake = tmp_path / "fake-ffmpeg"
+    fake.write_text(f"#!{sys.executable}\nimport time\ntime.sleep(10)\n")
+    fake.chmod(0o755)
+    store = Storage(settings.data_dir)
+    _, writer1 = create_writer(store, settings)
+    session2 = store.create_session("456", "lib", "b", "t2")
+    writer2 = SegmentWriter(store, settings, session2["id"])
+    capture = FFmpegCapture(replace(settings, ffmpeg=str(fake)))
+    t1 = asyncio.create_task(capture.run(RoomInfo("123", True, stream_url="https://f.test"), writer1, lambda _: None))
+    t2 = asyncio.create_task(capture.run(RoomInfo("456", True, stream_url="https://f.test"), writer2, lambda _: None))
+    try:
+        await eventually(lambda: len(getattr(capture, "_processes", [])) == 2)
+        pids = {p.pid for p in capture._processes}
+        assert len(pids) == 2
+        t1.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t1
+        # Cancelling one must not clear the other process.
+        await eventually(lambda: len(capture._processes) == 1)
+        remaining = next(iter(capture._processes))
+        assert remaining.pid in pids and remaining.returncode is None
+    finally:
+        for t in (t1, t2):
+            if not t.done():
+                t.cancel()
+        await asyncio.gather(t1, t2, return_exceptions=True)
+        writer1.close(); writer2.close()
+    assert len(capture._processes) == 0 and capture.process is None
+    store.close()

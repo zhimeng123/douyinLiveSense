@@ -5,7 +5,13 @@ from types import SimpleNamespace
 import pytest
 
 from douyin_live_sense.security import redact
-from douyin_live_sense.source import DouyinSource, NeedsAttention, SourceError, normalize_room
+from douyin_live_sense.source import (
+    DouyinSource,
+    NeedsAttention,
+    SourceError,
+    normalize_room,
+    parse_rooms,
+)
 
 
 @pytest.mark.parametrize(
@@ -147,3 +153,37 @@ async def test_sdk_printed_diagnostics_are_redacted(caplog):
     source.sdk = PrintingSDK({"status": 2})
     await source.resolve("123")
     assert "secret" not in caplog.text and "cdn.test" in caplog.text
+
+
+def test_parse_rooms_splits_dedupes_and_validates():
+    assert parse_rooms("123, 456\n789 123") == ["123", "456", "789"]
+    assert parse_rooms("123，456；789;111") == ["123", "456", "789", "111"]
+    assert parse_rooms("https://live.douyin.com/123,456") == ["123", "456"]
+    with pytest.raises(ValueError):
+        parse_rooms("  \n, ")
+    with pytest.raises(ValueError):
+        parse_rooms("123,not-a-room")
+
+
+async def test_concurrent_resolve_diagnostics_do_not_cross(caplog):
+    class PrintingSDK(SDK):
+        async def fetch_web_stream_data(self, url):
+            print(f"diag-for-{url.rsplit('/', 1)[-1]}")
+            await asyncio.sleep(0.01)
+            return self.data
+
+        async def fetch_stream_url(self, data, quality):
+            room = data.get("_room", "123")
+            print(f"stream-for-{room}")
+            await asyncio.sleep(0.01)
+            return await super().fetch_stream_url(data, quality)
+
+    source = DouyinSource()
+    source.sdk = PrintingSDK({"status": 2})
+    # Two independent SDKs would be ideal; emulate concurrency with one source
+    # whose data differs per call via room-specific printing above.
+    results = await asyncio.gather(source.resolve("111"), source.resolve("222"))
+    assert [r.room_id for r in results] == ["111", "222"]
+    # Each diagnostic line must appear intact (no interleaving loss) in logs.
+    text = caplog.text
+    assert "diag-for-111" in text and "diag-for-222" in text

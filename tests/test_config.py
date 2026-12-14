@@ -51,6 +51,20 @@ def test_invalid_settings_fail_loudly(monkeypatch, key, value):
         Settings.from_env()
 
 
+def test_max_rooms_default_and_parse(monkeypatch):
+    monkeypatch.delenv("DLS_MAX_ROOMS", raising=False)
+    assert Settings.from_env().max_rooms == 10
+    monkeypatch.setenv("DLS_MAX_ROOMS", "3")
+    assert Settings.from_env().max_rooms == 3
+
+
+@pytest.mark.parametrize("value", ["0", "51", "abc"])
+def test_max_rooms_out_of_range_fails(monkeypatch, value):
+    monkeypatch.setenv("DLS_MAX_ROOMS", value)
+    with pytest.raises(ValueError):
+        Settings.from_env()
+
+
 def test_mcp_settings_default_off(monkeypatch):
     monkeypatch.delenv("DLS_MCP", raising=False)
     monkeypatch.delenv("DLS_PUBLIC_URL", raising=False)

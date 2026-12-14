@@ -1,8 +1,9 @@
 import asyncio
-import contextlib
+import contextvars
 import io
 import logging
 import re
+import sys
 from dataclasses import dataclass, field
 from typing import Protocol
 from urllib.parse import parse_qs, urlsplit
@@ -45,6 +46,53 @@ def normalize_room(value: str) -> str:
     return room_id
 
 
+def parse_rooms(value: str) -> list[str]:
+    parts = [p for p in re.split(r"[\s,，；;]+", value.strip()) if p]
+    rooms: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        room_id = normalize_room(part)
+        if room_id not in seen:
+            seen.add(room_id)
+            rooms.append(room_id)
+    if not rooms:
+        raise ValueError("请输入至少一个数字直播间 ID 或 live.douyin.com 直播链接。")
+    return rooms
+
+
+_current_diagnostics: contextvars.ContextVar[io.StringIO | None] = contextvars.ContextVar(
+    "dls_stdout_diagnostics", default=None
+)
+
+
+class _StdoutProxy:
+    """Route stdout to the current task's diagnostics buffer when set."""
+
+    def __init__(self, fallback):
+        self._fallback = fallback
+
+    def write(self, text: str) -> int:
+        target = _current_diagnostics.get()
+        return (target or self._fallback).write(text)
+
+    def writelines(self, lines) -> None:
+        target = _current_diagnostics.get() or self._fallback
+        for line in lines:
+            target.write(line)
+
+    def flush(self) -> None:
+        target = _current_diagnostics.get()
+        (target or self._fallback).flush()
+
+    def __getattr__(self, name: str):
+        return getattr(self._fallback, name)
+
+
+def _install_stdout_proxy() -> None:
+    if not isinstance(sys.stdout, _StdoutProxy):
+        sys.stdout = _StdoutProxy(sys.stdout)
+
+
 @dataclass(frozen=True)
 class RoomInfo:
     room_id: str
@@ -70,8 +118,10 @@ class DouyinSource:
         # StreamGet's HEAD helper prints transport errors. Capture those diagnostics so
         # signed URLs never reach stdout; this application uses logging for all output.
         diagnostics = io.StringIO()
+        _install_stdout_proxy()
+        token = _current_diagnostics.set(diagnostics)
         try:
-            with contextlib.redirect_stdout(diagnostics):
+            if True:
                 async with asyncio.timeout(self.timeout):
                     data = await self.sdk.fetch_web_stream_data(
                         f"https://live.douyin.com/{room_id}"
@@ -111,5 +161,6 @@ class DouyinSource:
                 ) from error
             raise SourceError(f"直播解析失败（{type(error).__name__}）：{message}") from error
         finally:
+            _current_diagnostics.reset(token)
             if diagnostics.getvalue():
                 logger.warning("StreamGet: %s", redact(diagnostics.getvalue(), self.cookie))

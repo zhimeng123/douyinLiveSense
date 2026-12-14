@@ -55,6 +55,7 @@ class Settings:
     session_days: int = 7
     mcp_enabled: bool = False
     public_url: str = ""
+    max_rooms: int = 10
 
     @property
     def auth_path(self) -> Path:
@@ -87,4 +88,5 @@ class Settings:
             session_days=_parse_int("DLS_SESSION_DAYS", 7, 1, 90),
             mcp_enabled=_parse_bool("DLS_MCP"),
             public_url=public_url,
+            max_rooms=_parse_int("DLS_MAX_ROOMS", 10, 1, 50),
         )

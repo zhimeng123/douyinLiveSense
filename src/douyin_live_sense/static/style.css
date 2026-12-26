@@ -361,6 +361,11 @@ select:focus {
   font-size: 13px;
   overflow-wrap: anywhere;
 }
+.notice.is-success {
+  border-color: #cde3d3;
+  background: #f2fbf4;
+  color: #21633b;
+}
 .live-summary {
   display: flex;
   gap: 12px;
@@ -437,10 +442,20 @@ select:focus {
   background: #fcfdf9;
   display: flex;
   justify-content: space-between;
-  gap: 20px;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px 20px;
   color: #839287;
   font-size: 11px;
   line-height: 1.6;
+}
+.disk-status.is-warning {
+  color: #9a6700;
+  font-weight: 600;
+}
+.disk-status.is-critical {
+  color: #b42318;
+  font-weight: 600;
 }
 .card-foot span:last-child {
   max-width: 50%;
@@ -928,6 +943,15 @@ footer {
 .password-form label { margin-top: 14px; }
 .password-form .models-actions { margin-top: 20px; }
 .password-form .notice { margin: 14px 0 0; }
+.checkbox-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 13px;
+  color: var(--ink);
+  cursor: pointer;
+}
+.checkbox-row input { width: auto; }
 
 .models-mode { margin: 20px 0; color: var(--green); font-size: 13px; font-weight: 600; }
 .models-token-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }

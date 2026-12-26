@@ -41,10 +41,19 @@ function duration(value) {
   const s = Math.floor(value || 0);
   return [Math.floor(s / 3600), Math.floor(s / 60) % 60, s % 60].map((n) => String(n).padStart(2, "0")).join(":");
 }
-function notice(message) {
+let noticeTimer = null;
+function notice(message, tone = "error") {
+  clearTimeout(noticeTimer);
+  noticeTimer = null;
   for (const id of ["notice", "page-error"]) {
-    $(id).textContent = message || "";
-    $(id).hidden = !message;
+    const el = $(id);
+    el.textContent = message || "";
+    el.hidden = !message;
+    el.classList.toggle("is-success", Boolean(message) && tone === "success");
+    el.setAttribute("role", tone === "success" ? "status" : "alert");
+  }
+  if (message && tone === "success") {
+    noticeTimer = setTimeout(() => notice(""), 4000);
   }
 }
 async function api(path, options) {
@@ -129,13 +138,22 @@ function renderSettings() {
   if (!models.components?.transcription?.ready) missing.push("transcription");
   if (!models.components?.diarization?.ready) missing.push("diarization");
   $("models-download").hidden = unsupported || missing.length === 0;
-  $("models-download").disabled = running || !missing.length || state.settingsLocked;
+  $("models-download").disabled = running || !missing.length;
   $("models-download").textContent = running ? "模型下载中…" : "下载缺失模型";
-  $("models-progress").hidden = !job || !["running", "completed", "failed"].includes(job.state);
+  $("models-cancel").hidden = !running;
+  $("models-cancel").disabled = !running;
+  $("models-progress").hidden = !job || !["running", "completed", "failed", "cancelled"].includes(job.state);
   if (job) {
     const percent = Math.max(0, Math.min(100, Number(job.percent) || 0));
     $("models-progress-bar").value = percent;
-    $("models-progress-text").textContent = `${job.state === "running" ? `已下载 ${percent.toFixed(0)}%` : job.state === "completed" ? "下载完成" : "下载失败"} · ${formatBytes(job.downloaded_bytes)} / ${formatBytes(job.total_bytes)}`;
+    const label = job.state === "running"
+      ? `已下载 ${percent.toFixed(0)}%`
+      : job.state === "completed"
+        ? "下载完成"
+        : job.state === "cancelled"
+          ? "已取消下载"
+          : "下载失败";
+    $("models-progress-text").textContent = `${label} · ${formatBytes(job.downloaded_bytes)} / ${formatBytes(job.total_bytes)}`;
   }
   if (document.activeElement !== $("segment-seconds")) {
     $("segment-seconds").value = segmentUnit === "minutes"
@@ -414,6 +432,21 @@ function renderMonitor(data) {
   else if (wasEnabled) $("realtime").checked = false;
   $("save-path").textContent = data.data_dir || "";
   $("save-path").title = data.data_dir || "";
+  const disk = data.disk;
+  const diskEl = $("disk-status");
+  if (diskEl) {
+    if (disk && disk.free_bytes != null) {
+      const hours = disk.estimated_hours != null ? `（约可录 ${disk.estimated_hours} 小时）` : "";
+      const prefix = disk.critical_disk ? "磁盘空间不足：" : disk.low_disk ? "磁盘空间偏低：" : "可用 ";
+      diskEl.textContent = `${prefix}${formatBytes(disk.free_bytes)}${hours}`;
+      diskEl.title = disk.total_bytes != null ? `总容量 ${formatBytes(disk.total_bytes)}，可用 ${formatBytes(disk.free_bytes)}` : "";
+      diskEl.classList.toggle("is-warning", Boolean(disk.low_disk && !disk.critical_disk));
+      diskEl.classList.toggle("is-critical", Boolean(disk.critical_disk));
+      diskEl.hidden = false;
+    } else {
+      diskEl.hidden = true;
+    }
+  }
   $("room-quota").textContent = `运行中 ${data.active_count ?? 0} / ${data.max_rooms ?? 10}`;
   $("douyin-local-hint").hidden = data.mode !== "local";
   if (data.mode === "local") {
@@ -647,7 +680,7 @@ async function removeSession(view) {
     return;
   }
   discardSession(view);
-  notice(`已删除合集「${label}」。`);
+  notice(`已删除合集「${label}」。`, "success");
   await loadSessions();
 }
 function createSession(session) {
@@ -1347,6 +1380,16 @@ $("models-download").onclick = async () => {
   if (!state.models?.components?.diarization?.ready) parts.push("diarization");
   await beginModelDownload(parts);
 };
+$("models-cancel").onclick = async () => {
+  $("models-cancel").disabled = true;
+  try {
+    const result = await api("/api/models/download/cancel", { method: "POST" });
+    state.modelJob = result.job;
+    renderSettings();
+    updateModelPolling();
+    showModelError("");
+  } catch (error) { showModelError(error.message); }
+};
 for (const mode of ["record", "models"]) {
   $(`mode-${mode}`).onchange = () => {
     if (!$(`mode-${mode}`).checked) return;
@@ -1496,12 +1539,15 @@ $("password-form").onsubmit = async (event) => {
   }
   $("password-submit").disabled = true;
   try {
+    const revokeOthers = Boolean($("password-revoke")?.checked);
     await api("/api/password", {
       method: "POST", headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ current, new: next }),
+      body: JSON.stringify({ current, new: next, revoke_others: revokeOthers }),
     });
     $("password-form").reset();
-    noticeBox.textContent = "密码已更新，本设备保持登录。";
+    noticeBox.textContent = revokeOthers
+      ? "密码已更新，本设备保持登录，其他设备已退出。"
+      : "密码已更新，本设备和其他已登录设备保持登录。";
     noticeBox.hidden = false;
   } catch (failure) {
     error.textContent = failure.message;
@@ -1523,11 +1569,14 @@ document.addEventListener("keydown", (event) => {
 window.addEventListener("hashchange", route);
 document.addEventListener("visibilitychange", () => {
   updateModelPolling();
-  if (!document.hidden && state.modelJob?.state === "running") pollModelJob().catch((error) => showModelError(error.message));
+  if (!document.hidden) {
+    refresh();
+    if (state.modelJob?.state === "running") pollModelJob().catch((error) => showModelError(error.message));
+  }
 });
 state.localReport = createReport("", "音频接收时间（北京时间）；人物编号在本场次内有效。");
 $("local-report").append(state.localReport.root);
 route();
 loadModels().catch((error) => showModelError(error.message));
 refresh(true);
-setInterval(() => refresh(), 2000);
+setInterval(() => { if (!document.hidden) refresh(); }, 2000);

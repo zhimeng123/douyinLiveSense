@@ -109,9 +109,11 @@ class AuthStore:
     def reset(self, password: str | None = None) -> str:
         return self._create(password or generate_password())
 
-    def set_password(self, password: str) -> None:
+    def set_password(self, password: str, *, rotate_secret: bool = False) -> None:
         payload = self._read()
         payload["password_hash"] = hash_password(password)
+        if rotate_secret:
+            payload["session_secret"] = _b64encode(os.urandom(32))
         _write_secret_file(self.path, payload)
 
     def verify(self, password: str) -> bool:

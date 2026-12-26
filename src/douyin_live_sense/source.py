@@ -121,32 +121,31 @@ class DouyinSource:
         _install_stdout_proxy()
         token = _current_diagnostics.set(diagnostics)
         try:
-            if True:
-                async with asyncio.timeout(self.timeout):
-                    data = await self.sdk.fetch_web_stream_data(
-                        f"https://live.douyin.com/{room_id}"
-                    )
-                    status = data.get("status")
-                    if status not in {2, 4}:
-                        raise SourceError(f"抖音返回未知直播状态：{status!r}，将重新检查。")
-                    common = {
-                        "room_id": room_id,
-                        "anchor_name": data.get("anchor_name") or "",
-                        "title": data.get("title") or "",
-                        "source_live_id": str(data.get("id_str") or data.get("id") or ""),
-                    }
-                    if status == 4:
-                        return RoomInfo(is_live=False, **common)
-                    stream = await self.sdk.fetch_stream_url(data, "SD")
-                    url = stream.flv_url or stream.m3u8_url
-                    if not stream.is_live or not url:
-                        raise SourceError("直播已开播，但未取得可用播放地址。")
-                    return RoomInfo(
-                        is_live=True,
-                        stream_url=url,
-                        user_agent=self.sdk.pc_headers["user-agent"],
-                        **common,
-                    )
+            async with asyncio.timeout(self.timeout):
+                data = await self.sdk.fetch_web_stream_data(
+                    f"https://live.douyin.com/{room_id}"
+                )
+                status = data.get("status")
+                if status not in {2, 4}:
+                    raise SourceError(f"抖音返回未知直播状态：{status!r}，将重新检查。")
+                common = {
+                    "room_id": room_id,
+                    "anchor_name": data.get("anchor_name") or "",
+                    "title": data.get("title") or "",
+                    "source_live_id": str(data.get("id_str") or data.get("id") or ""),
+                }
+                if status == 4:
+                    return RoomInfo(is_live=False, **common)
+                stream = await self.sdk.fetch_stream_url(data, "SD")
+                url = stream.flv_url or stream.m3u8_url
+                if not stream.is_live or not url:
+                    raise SourceError("直播已开播，但未取得可用播放地址。")
+                return RoomInfo(
+                    is_live=True,
+                    stream_url=url,
+                    user_agent=self.sdk.pc_headers["user-agent"],
+                    **common,
+                )
         except SourceError:
             raise
         except Exception as error:

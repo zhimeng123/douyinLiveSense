@@ -1,22 +1,26 @@
 import asyncio
+import io
 import logging
 import re
-import shutil
 import time
 import zipfile
 from contextlib import AsyncExitStack, asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from typing import Annotated
-from urllib.parse import urlsplit
-from uuid import uuid4
+from urllib.parse import quote, urlsplit
 from zoneinfo import ZoneInfo
 
 from fastapi import FastAPI, HTTPException, Query, Request, WebSocket, WebSocketDisconnect
-from fastapi.responses import FileResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import (
+    FileResponse,
+    JSONResponse,
+    RedirectResponse,
+    Response,
+    StreamingResponse,
+)
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
-from starlette.background import BackgroundTask
 from starlette.middleware.trustedhost import TrustedHostMiddleware
 from starlette.routing import Route
 
@@ -263,6 +267,7 @@ class LoginRequest(BaseModel):
 class PasswordChangeRequest(BaseModel):
     current: str = Field(min_length=1, max_length=256)
     new: str = Field(min_length=12, max_length=256)
+    revoke_others: bool = False
 
 
 class RealtimeRequest(BaseModel):
@@ -435,11 +440,24 @@ def create_app(
         return response
 
     @app.post("/api/password")
-    async def change_password(body: PasswordChangeRequest):
+    async def change_password(body: PasswordChangeRequest, request: Request):
         if not app.state.auth.verify(body.current):
             raise HTTPException(400, "当前密码不正确。")
-        app.state.auth.set_password(body.new)
-        return {"ok": True}
+        app.state.auth.set_password(body.new, rotate_secret=body.revoke_others)
+        response = JSONResponse({"ok": True, "revoked_others": body.revoke_others})
+        if body.revoke_others:
+            expires_at = int(time.time()) + settings.session_days * 86_400
+            token = sign_session(app.state.auth.secret, app.state.auth.username, expires_at)
+            response.set_cookie(
+                COOKIE_NAME,
+                token,
+                max_age=settings.session_days * 86_400,
+                httponly=True,
+                samesite="lax",
+                secure=cookie_secure(request.scope),
+                path=SESSION_COOKIE_PATH,
+            )
+        return response
 
     @app.get("/api/monitor")
     async def get_monitor():
@@ -771,6 +789,11 @@ def create_app(
             raise HTTPException(422, str(error)) from error
         return JSONResponse({"job_id": job["id"]}, status_code=202)
 
+    @app.post("/api/models/download/cancel")
+    async def cancel_model_download():
+        cancelled = app.state.models.cancel_download()
+        return {"ok": True, "cancelled": cancelled, "job": app.state.models.job()}
+
     @app.get("/api/models/job")
     async def get_model_job():
         return app.state.models.job()
@@ -787,8 +810,20 @@ def create_app(
             if requested_mode == "feishu":
                 raise HTTPException(409, "飞书秒记尚未支持。")
             if requested_mode != prefs.mode() and app.state.monitor.enabled:
+                monitor = app.state.monitor
+                if getattr(monitor, "mode", None) == "local":
+                    reason = "本机录音进行中"
+                else:
+                    active = [
+                        room_id for room_id, room in monitor.rooms.items() if room.enabled
+                    ]
+                    reason = (
+                        f"直播间 {', '.join(active)} 守卫进行中"
+                        if active
+                        else "任务进行中"
+                    )
                 raise HTTPException(
-                    409, "任务进行中，无法更改识别方式。请先停止直播间守卫或本机录音。"
+                    409, f"{reason}，无法更改识别方式。请先停止相关任务。"
                 )
             if requested_mode == "models":
                 supported, reason = analysis_supported()
@@ -925,56 +960,72 @@ def create_app(
             raise HTTPException(error.status, error.message) from error
         return {"deleted": deleted}
 
-    async def session_zip_response(session_id: str) -> FileResponse:
+    async def session_zip_response(session_id: str) -> StreamingResponse:
         store = app.state.store
         session = store.session(session_id)
         if not session:
             raise HTTPException(404, "场次不存在。")
-        if not store.segments(session_id, limit=1):
+        first_page = store.segments(session_id, limit=1)
+        if not first_page:
             raise HTTPException(404, "此场次尚无已保存完成的音频切片。")
+        if not store.segment_path(first_page[0]).is_file():
+            raise HTTPException(404, "音频文件已不存在。")
 
         anchor = re.sub(r'[\\/:*?"<>|\x00-\x1f\x7f-\x9f]', "", session["anchor_name"] or "")[:40]
-
-        tmp_dir = store.data_dir / "tmp"
-        tmp_dir.mkdir(parents=True, exist_ok=True)
-        zip_path = tmp_dir / f"session-{session_id}-{uuid4().hex}.zip"
-
-        def build_zip() -> None:
-            seen: set[str] = set()
-            try:
-                with zipfile.ZipFile(zip_path, "w", compression=zipfile.ZIP_STORED) as archive:
-                    offset = 0
-                    while True:
-                        page = store.segments(session_id, limit=500, offset=offset)
-                        if not page:
-                            break
-                        for segment in page:
-                            member = audio_member_name(anchor, segment, seen)
-                            path = store.segment_path(segment)
-                            with (
-                                path.open("rb") as source_file,
-                                archive.open(member, "w") as target,
-                            ):
-                                shutil.copyfileobj(source_file, target, length=1024 * 1024)
-                        offset += len(page)
-            except BaseException:
-                zip_path.unlink(missing_ok=True)
-                raise
-
-        try:
-            await asyncio.to_thread(build_zip)
-        except FileNotFoundError as error:
-            raise HTTPException(404, "音频文件已不存在。") from error
-        except Exception:
-            zip_path.unlink(missing_ok=True)
-            raise
-
         filename = f"{anchor or '直播'} · {session_start_label(session['started_at'])}.zip"
-        return FileResponse(
-            zip_path,
+        disposition = f"attachment; filename*=UTF-8''{quote(filename, safe='')}"
+
+        class _UnseekableBuffer(io.RawIOBase):
+            def __init__(self) -> None:
+                self._buf = bytearray()
+                self._pos = 0
+
+            def writable(self) -> bool:
+                return True
+
+            def seekable(self) -> bool:
+                return False
+
+            def write(self, data: bytes) -> int:
+                self._buf.extend(data)
+                self._pos += len(data)
+                return len(data)
+
+            def tell(self) -> int:
+                return self._pos
+
+            def drain(self) -> bytes:
+                out = bytes(self._buf)
+                self._buf.clear()
+                return out
+
+        def zip_stream():
+            sink = _UnseekableBuffer()
+            seen: set[str] = set()
+            with zipfile.ZipFile(sink, "w", compression=zipfile.ZIP_STORED) as zf:
+                offset = 0
+                while True:
+                    page = store.segments(session_id, limit=500, offset=offset)
+                    if not page:
+                        break
+                    for segment in page:
+                        member = audio_member_name(anchor, segment, seen)
+                        path = store.segment_path(segment)
+                        with path.open("rb") as source_file, zf.open(member, "w") as target:
+                            while chunk := source_file.read(1024 * 1024):
+                                target.write(chunk)
+                                if buffered := sink.drain():
+                                    yield buffered
+                        if buffered := sink.drain():
+                            yield buffered
+                    offset += len(page)
+            if buffered := sink.drain():
+                yield buffered
+
+        return StreamingResponse(
+            zip_stream(),
             media_type="application/zip",
-            filename=filename,
-            background=BackgroundTask(zip_path.unlink, missing_ok=True),
+            headers={"Content-Disposition": disposition},
         )
 
     @app.get("/api/sessions/{session_id}/audio.zip")

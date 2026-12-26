@@ -8,7 +8,7 @@
 
 ## 适合谁
 
-适合想把某个中文普通话直播间完整留档、之后回听或检索的人：一次监听一个房间，音频按 16 kHz 单声道 WAV 保存在本机，约 115 MB/小时，历史记录不自动删除。它也支持不监听抖音、直接采集本机麦克风或系统声音。
+适合想把中文普通话直播间完整留档、之后回听或检索的人：支持同时监听多个房间（默认上限 10 个），音频按 16 kHz 单声道 WAV 保存在本机，约 115 MB/小时，历史记录不自动删除。它也支持不监听抖音、直接采集本机麦克风或系统声音。
 
 不适合需要实时字幕、多人声源分离、跨场次人物身份识别，或想把它当作公网多用户服务的人——当前的边界见文末。
 
@@ -94,7 +94,7 @@ claude mcp add --transport http valusense https://live.example.com/mcp \\
   --header "Authorization: Bearer <管理员密码>"
 ```
 
-当前提供四项工具：`list_recording_collections` 列出场次、`get_recording_collection` 查看详情、`get_recording_collection_download_link` 获取 6 小时有效的整场 ZIP 链接、`delete_recording_collection` 永久删除合集及其音频和分析记录。删除不可恢复；采集中或分析中的合集不能删除。
+当前提供五项工具：`list_recording_collections` 列出场次、`get_recording_collection` 查看详情、`get_recording_transcript` 分页读取或按关键词检索普通话转写文本、`get_recording_collection_download_link` 获取 6 小时有效的整场 ZIP 链接、`delete_recording_collection` 永久删除合集及其音频和分析记录。删除不可恢复；采集中或分析中的合集不能删除。
 
 远程 agent 要下载音频时，ValuSense 生成的签名链接也必须能从 agent 所在设备访问。配置 `DLS_PUBLIC_URL` 后链接使用该地址；未配置时会回退到 `http://127.0.0.1:<DLS_PORT>`，这只适用于与服务同机的客户端。完整配置见[部署与配置](docs/deploy.md#MCP-录音档案)。
 
@@ -172,7 +172,7 @@ node --check src/douyin_live_sense/static/app.js
 
 ## 边界
 
-- 一次监听一个房间，只支持中文普通话分析。
+- 只支持中文普通话分析，默认最多同时守卫 10 个房间（`DLS_MAX_ROOMS` 可调至 1–50）。
 - 人物判断和文字可能出错；短发言、音乐、专业词汇及多人同时讲话会影响结果，尚无人工标注的 CER / DER 准确率评估。
 - 分析速度与硬件和内容有关，可能积压；进度会如实显示。
 - 电脑休眠或服务未运行时无法采集，缺口会保留。

@@ -1,5 +1,6 @@
 import asyncio
 import logging
+import os
 import random
 import shutil
 import time
@@ -63,6 +64,47 @@ class RoomGuard:
             realtime_analysis=self.realtime_analysis,
             last_error=self.last_error or "",
         )
+
+    def _disk_status(self) -> dict:
+        free_bytes: int | None = None
+        total_bytes: int | None = None
+        try:
+            stat = os.statvfs(self.store.data_dir)
+            free_bytes = stat.f_bavail * stat.f_frsize
+            total_bytes = stat.f_blocks * stat.f_frsize
+        except (AttributeError, OSError):
+            try:
+                usage = shutil.disk_usage(self.store.data_dir)
+                free_bytes = usage.free
+                total_bytes = getattr(usage, "total", None)
+            except (OSError, StopIteration):
+                pass
+        if free_bytes is None:
+            return {
+                "free_bytes": None,
+                "total_bytes": None,
+                "min_free_bytes": self.settings.min_free_bytes,
+                "low_disk": False,
+                "critical_disk": False,
+                "estimated_hours": None,
+            }
+        # 16-bit mono PCM: 2 bytes/sample * sample_rate * 3600 seconds/hour
+        bytes_per_hour = max(1, self.settings.sample_rate * 2 * 3600)
+        warn_threshold = (
+            max(self.settings.min_free_bytes * 5, 5_000_000_000)
+            if self.settings.min_free_bytes
+            else 0
+        )
+        return {
+            "free_bytes": free_bytes,
+            "total_bytes": total_bytes,
+            "min_free_bytes": self.settings.min_free_bytes,
+            "low_disk": bool(warn_threshold and free_bytes < warn_threshold),
+            "critical_disk": bool(
+                self.settings.min_free_bytes and free_bytes < self.settings.min_free_bytes
+            ),
+            "estimated_hours": round(free_bytes / bytes_per_hour, 1),
+        }
 
     def status(self) -> dict:
         session_id = self.session["id"] if self.session else None
@@ -194,15 +236,19 @@ class RoomGuard:
                     unavailable_markers = ("无法查看", "不存在", "已被封禁", "已下架")
                     if any(marker in self.last_error for marker in unavailable_markers):
                         raise NeedsAttention(
-                            "连续 5 次无法解析直播间，请确认直播间 ID 是否存在或已被封禁。"
+                            "无法解析该直播间，请确认直播间 ID 是否存在或已被封禁。"
                         ) from error
                     delays = self.settings.retry_delays
-                    delay = delays[min(self.retry_index, len(delays) - 1)]
+                    if self.retry_index < len(delays):
+                        delay = delays[self.retry_index]
+                    else:
+                        base_max = max(delays) if delays else 30.0
+                        if base_max >= 1.0:
+                            step = self.retry_index - len(delays) + 1
+                            delay = min(base_max * (2**step), max(300.0, base_max))
+                        else:
+                            delay = base_max
                     self.retry_index += 1
-                    if self.retry_index >= 5:
-                        raise NeedsAttention(
-                            "连续 5 次无法解析直播间，请确认直播间 ID 是否存在或已被封禁。"
-                        ) from error
                     await self._sleep(delay)
         except asyncio.CancelledError:
             raise
@@ -729,6 +775,47 @@ class Monitor:
         if primary is not None:
             await primary._run()
 
+    def _disk_status(self) -> dict:
+        free_bytes: int | None = None
+        total_bytes: int | None = None
+        try:
+            stat = os.statvfs(self.store.data_dir)
+            free_bytes = stat.f_bavail * stat.f_frsize
+            total_bytes = stat.f_blocks * stat.f_frsize
+        except (AttributeError, OSError):
+            try:
+                usage = shutil.disk_usage(self.store.data_dir)
+                free_bytes = usage.free
+                total_bytes = getattr(usage, "total", None)
+            except (OSError, StopIteration):
+                pass
+        if free_bytes is None:
+            return {
+                "free_bytes": None,
+                "total_bytes": None,
+                "min_free_bytes": self.settings.min_free_bytes,
+                "low_disk": False,
+                "critical_disk": False,
+                "estimated_hours": None,
+            }
+        # 16-bit mono PCM: 2 bytes/sample * sample_rate * 3600 seconds/hour
+        bytes_per_hour = max(1, self.settings.sample_rate * 2 * 3600)
+        warn_threshold = (
+            max(self.settings.min_free_bytes * 5, 5_000_000_000)
+            if self.settings.min_free_bytes
+            else 0
+        )
+        return {
+            "free_bytes": free_bytes,
+            "total_bytes": total_bytes,
+            "min_free_bytes": self.settings.min_free_bytes,
+            "low_disk": bool(warn_threshold and free_bytes < warn_threshold),
+            "critical_disk": bool(
+                self.settings.min_free_bytes and free_bytes < self.settings.min_free_bytes
+            ),
+            "estimated_hours": round(free_bytes / bytes_per_hour, 1),
+        }
+
     def status(self) -> dict:
         primary = self._primary_room()
         session = self.session
@@ -777,4 +864,5 @@ class Monitor:
             "realtime_count": sum(
                 1 for room in self.rooms.values() if room.enabled and room.realtime_analysis
             ),
+            "disk": self._disk_status(),
         }

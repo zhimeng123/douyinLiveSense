@@ -65,6 +65,7 @@ class ModelManager:
         self._lock = threading.RLock()
         self._job = None
         self._thread = None
+        self._cancel_event = threading.Event()
 
     def _token_details(self) -> dict:
         path = self.settings.data_dir / "models" / "hf_token"
@@ -153,12 +154,15 @@ class ModelManager:
                 raise DownloadConflict("已有模型下载任务正在运行。")
             revisions = {}
             total_bytes = expected_bytes(self.settings, names, token, revisions)
+            baseline_bytes = self._measure_bytes(names, revisions)
+            cancel_event = threading.Event()
             job = {
                 "id": f"job-{uuid.uuid4().hex}",
                 "state": "running",
                 "parts": list(parts),
                 "names": names,
                 "total_bytes": total_bytes,
+                "baseline_bytes": baseline_bytes,
                 "revisions": revisions,
                 "started_at": _now(),
                 "finished_at": None,
@@ -166,36 +170,52 @@ class ModelManager:
                 "current": names[0],
             }
             self._job = job
-            self._thread = threading.Thread(target=self._run, args=(job, names, token), daemon=True)
+            self._cancel_event = cancel_event
+            self._thread = threading.Thread(
+                target=self._run, args=(job, names, token, cancel_event), daemon=True
+            )
             self._thread.start()
             return self.job()
 
-    def _run(self, job: dict, names: list[str], token: str | None = None) -> None:
+    def cancel_download(self) -> bool:
+        with self._lock:
+            if not self._job or self._job["state"] != "running":
+                return False
+            self._cancel_event.set()
+            self._job["state"] = "cancelled"
+            self._job["current"] = ""
+            self._job["finished_at"] = _now()
+            return True
+
+    def _run(
+        self, job: dict, names: list[str], token: str | None, cancel_event: threading.Event
+    ) -> None:
         try:
             for name in names:
+                if cancel_event.is_set():
+                    break
                 job["current"] = name
                 prepare_model(self.settings, name, token)
         except Exception as error:
-            job["state"] = "failed"
-            job["error"] = redact(str(error), token or "")
+            if not cancel_event.is_set():
+                job["state"] = "failed"
+                job["error"] = redact(str(error), token or "")
         else:
-            job["state"] = "completed"
-            job["current"] = ""
+            if not cancel_event.is_set():
+                job["state"] = "completed"
+                job["current"] = ""
         finally:
-            job["finished_at"] = _now()
+            if not job.get("finished_at"):
+                job["finished_at"] = _now()
 
-    def job(self) -> dict | None:
-        with self._lock:
-            if self._job is None:
-                return None
-            job = dict(self._job)
+    def _measure_bytes(self, names: list[str], revisions: dict[str, str] | None = None) -> int:
         downloaded = 0
         root = self.settings.data_dir / "models"
-        for name in job["names"]:
+        for name in names:
             model_root = root / name
             if not model_root.is_dir():
                 continue
-            revision = job.get("revisions", {}).get(name)
+            revision = (revisions or {}).get(name)
             count_root = model_root / revision if revision else model_root
             if not count_root.is_dir():
                 continue
@@ -209,7 +229,22 @@ class ModelManager:
                         downloaded += path.stat().st_size
                     except OSError:
                         pass
+        return downloaded
+
+    def job(self) -> dict | None:
+        with self._lock:
+            if self._job is None:
+                return None
+            job = dict(self._job)
+        downloaded = self._measure_bytes(job["names"], job.get("revisions"))
+        baseline = job.get("baseline_bytes", 0)
         total = job["total_bytes"]
+        progress_bytes = max(0, downloaded - baseline)
+        remaining = max(0, total - baseline)
         job["downloaded_bytes"] = downloaded
-        job["percent"] = min(100, downloaded * 100 / total) if total else 0
+        job["percent"] = (
+            min(100, progress_bytes * 100 / remaining)
+            if remaining
+            else (100 if job["state"] == "completed" else 0)
+        )
         return job

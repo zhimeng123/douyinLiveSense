@@ -118,9 +118,10 @@ async def test_network_error_still_retries(settings):
         store.close()
 
 
-async def test_five_consecutive_resolve_failures_need_attention(settings):
+async def test_transient_resolve_failures_keep_retrying_with_backoff(settings):
     store = Storage(settings.data_dir)
-    source = FakeSource(*(SourceError("解析失败") for _ in range(5)))
+    errors = [SourceError("解析失败") for _ in range(6)]
+    source = FakeSource(*errors, live_room())
     monitor = Monitor(store, settings, source, FakeCapture())
     waits = []
 
@@ -130,12 +131,12 @@ async def test_five_consecutive_resolve_failures_need_attention(settings):
     monitor._sleep = record_sleep
     try:
         await monitor.start("123")
-        await eventually(lambda: monitor.state == "needs_attention")
-        assert len(source.calls) == 5 and len(waits) == 4
-        assert not monitor.enabled and not store.guard()["enabled"]
-        assert "连续 5 次" in monitor.status()["last_error"]
+        await eventually(lambda: monitor.state == "recording")
+        assert len(source.calls) == 7
+        assert waits == [0.01, 0.02, 0.03, 0.04, 0.04, 0.04]
+        assert monitor.enabled and monitor.last_error is None
     finally:
-        await monitor.shutdown()
+        await monitor.stop()
         store.close()
 
 
@@ -147,7 +148,8 @@ async def test_unavailable_room_stops_immediately(settings):
         await monitor.start("123")
         await eventually(lambda: monitor.state == "needs_attention")
         assert len(source.calls) == 1
-        assert "连续 5 次" in monitor.status()["last_error"]
+        assert "无法解析该直播间" in monitor.status()["last_error"]
+        assert "连续 5 次" not in monitor.status()["last_error"]
         assert not monitor.enabled and not store.guard()["enabled"]
     finally:
         await monitor.shutdown()

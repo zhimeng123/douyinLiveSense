@@ -16,6 +16,7 @@ TOOL_NAMES = {
     "list_recording_collections",
     "get_recording_collection",
     "get_recording_collection_download_link",
+    "get_recording_transcript",
     "delete_recording_collection",
 }
 
@@ -225,6 +226,91 @@ def test_signed_link_from_tool_downloads_without_cookie(settings, auth):
             response = client.get(path)
             assert response.status_code == 200
             assert response.headers["content-type"] == "application/zip"
+    finally:
+        client.close()
+        store.close()
+
+
+def test_mcp_transcript_pagination_and_search(settings, auth):
+    store, _, app, client = build(settings, auth)
+    session = store.create_session("123", "live", "主播", "标题")
+    try:
+        with client:
+            empty = payload(call(app, "get_recording_transcript", {"session_id": session["id"]}))
+            assert empty["run_id"] is None and empty["items"] == [] and empty["has_more"] is False
+
+            with pytest.raises(ToolError, match="场次不存在"):
+                call(app, "get_recording_transcript", {"session_id": "missing"})
+
+            now = utc_now()
+            with store.db:
+                store.db.execute(
+                    "INSERT INTO analysis_runs"
+                    "(id,session_id,config_key,config_json,created_at,state) "
+                    "VALUES (?,?,?,?,?,'complete')",
+                    ("run-t", session["id"], "cfg-t", "{}", now),
+                )
+                store.db.execute(
+                    "INSERT INTO analysis_jobs"
+                    "(id,run_id,job_key,sequence,kind,state,payload_json) "
+                    "VALUES (?,?,?,?,?,'complete','{}')",
+                    ("job-t", "run-t", "k1", 1, "segment"),
+                )
+                store.db.execute(
+                    "INSERT INTO speaker_profiles"
+                    "(id,run_id,number,namespace,embedding_json,clean_samples) "
+                    "VALUES (?,?,?,?, '[]', 1)",
+                    ("spk-1", "run-t", 1, "ns"),
+                )
+                texts = ["大家好，欢迎来到直播间", "今天讲产品优化", "谢谢支持"]
+                for idx, text in enumerate(texts):
+                    store.db.execute(
+                        "INSERT INTO utterances"
+                        "(id,run_id,job_id,start_at,end_at,speaker_ids_json,"
+                        "text,flags_json,sources_json) "
+                        "VALUES (?,?,?,?,?,?,?,?,?)",
+                        (
+                            f"utt-{idx}",
+                            "run-t",
+                            "job-t",
+                            now,
+                            now,
+                            json.dumps(["spk-1"]),
+                            text,
+                            "[]",
+                            "[]",
+                        ),
+                    )
+
+            page1 = payload(
+                call(app, "get_recording_transcript", {"session_id": session["id"], "limit": 2})
+            )
+            assert page1["count"] == 2 and page1["has_more"] is True
+            assert [item["text"] for item in page1["items"]] == [
+                "大家好，欢迎来到直播间",
+                "今天讲产品优化",
+            ]
+            assert page1["items"][0]["speaker_label"] == "人物 1"
+
+            page2 = payload(
+                call(
+                    app,
+                    "get_recording_transcript",
+                    {"session_id": session["id"], "after": page1["next_cursor"], "limit": 2},
+                )
+            )
+            assert page2["count"] == 1 and page2["has_more"] is False
+            assert page2["items"][0]["text"] == "谢谢支持"
+
+            searched = payload(
+                call(
+                    app,
+                    "get_recording_transcript",
+                    {"session_id": session["id"], "query": "产品"},
+                )
+            )
+            assert searched["count"] == 1
+            assert searched["items"][0]["text"] == "今天讲产品优化"
     finally:
         client.close()
         store.close()

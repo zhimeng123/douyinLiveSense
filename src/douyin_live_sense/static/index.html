@@ -66,7 +66,7 @@
               placeholder="例如 123456789，或每行一个直播间 ID / 链接"
               maxlength="4096"
               autocomplete="off"
-            >123456789</textarea
+            ></textarea
             ><button id="start" type="submit" class="primary">
               开启守卫 <span>→</span></button
             ><button id="stop" type="button" class="secondary" disabled>
@@ -132,6 +132,7 @@
         </div>
         <div class="card-foot">
           <span id="segment-rule">按采样保存 30 秒 WAV · 停止或断线保留尾段</span
+          ><span id="disk-status" class="disk-status" hidden></span
           ><span id="save-path" title="音频保存目录"></span>
         </div>
       </section>
@@ -213,6 +214,7 @@
             </div>
             <div class="models-actions">
               <button id="models-download" type="button" class="secondary">下载缺失模型</button>
+              <button id="models-cancel" type="button" class="text-button" hidden>取消下载</button>
             </div>
             <div id="models-progress" hidden>
               <progress id="models-progress-bar" max="100" value="0"></progress>
@@ -265,6 +267,10 @@
             <input id="password-new" type="password" autocomplete="new-password" minlength="12" required />
             <label for="password-confirm">确认新密码</label>
             <input id="password-confirm" type="password" autocomplete="new-password" minlength="12" required />
+            <label class="checkbox-row" for="password-revoke">
+              <input id="password-revoke" type="checkbox" />
+              <span>同时退出其他已登录设备</span>
+            </label>
             <div class="models-actions">
               <button id="password-submit" type="submit" class="primary">保存新密码</button>
             </div>
